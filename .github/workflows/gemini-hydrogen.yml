@@ -1,0 +1,32 @@
+name: Gemini 4 Hydrogen Task
+
+on:
+  workflow_dispatch:
+    inputs:
+      task:
+        description: "اكتب المهمة المطلوبة من هيدروجين ٤"
+        required: true
+        type: string
+
+permissions:
+  contents: write
+  issues: write
+  pull-requests: write
+
+jobs:
+  run-hydrogen:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Run Gemini 4 Hydrogen
+        uses: google-github-actions/run-gemini-cli@v0
+        env:
+          GEMINI_CLI_TRUST_WORKSPACE: 'true'
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          gemini_api_key: ${{ secrets.GEMINI_API_KEY }}
+          gemini_model: 'gemini-4-hydrogen'
+          prompt: ${{ inputs.task }}
