@@ -1,0 +1,489 @@
+name: Patch TalabatAssistant Server URLs
+
+on:
+  workflow_dispatch:
+    inputs:
+      server_url:
+        description: 'Replacement Server URL (e.g. https://hassinalhadi.pythonanywhere.com)'
+        required: false
+        default: ''
+        type: string
+      license_mode:
+        description: 'License check mode (server = verify via server_url, bypass = always valid locally)'
+        required: false
+        default: 'server'
+        type: choice
+        options:
+          - server
+          - bypass
+  push:
+    paths:
+      - 'TalabatAssistant-175-260804d.apk'
+      - '.github/workflows/patch-talabat-server.yml'
+
+jobs:
+  patch-talabat:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Resolve Replacement Server URL
+        id: cfg
+        run: |
+          URL="${{ github.event.inputs.server_url }}"
+          if [ -z "$URL" ]; then
+            URL="${{ vars.FLASK_SERVER_URL }}"
+          fi
+          if [ -z "$URL" ]; then
+            URL="https://hassinalhadi.pythonanywhere.com"
+          fi
+          URL="${URL%/}"
+          MODE="${{ github.event.inputs.license_mode }}"
+          if [ -z "$MODE" ]; then
+            MODE="server"
+          fi
+          echo "SERVER_URL=$URL" >> "$GITHUB_ENV"
+          echo "LICENSE_MODE=$MODE" >> "$GITHUB_ENV"
+          echo "Using Server URL: $URL (license_mode=$MODE)"
+
+      - name: Download smali and baksmali
+        run: |
+          curl -fsSL -o baksmali.jar https://bitbucket.org/JesusFreke/smali/downloads/baksmali-2.5.2.jar
+          curl -fsSL -o smali.jar https://bitbucket.org/JesusFreke/smali/downloads/smali-2.5.2.jar
+
+      - name: Build TalabatServerBridge DEX & Smali
+        run: |
+          mkdir -p build/java/org/talabatpro/net build/classes build/bridge_dex build/bridge_smali
+
+          cat << 'EOF' > build/java/org/talabatpro/net/TalabatServerBridge.java
+          package org.talabatpro.net;
+
+          import android.content.Context;
+          import android.content.SharedPreferences;
+          import android.os.Looper;
+          import android.provider.Settings;
+          import android.util.Base64;
+          import org.json.JSONArray;
+          import org.json.JSONObject;
+          import java.io.ByteArrayOutputStream;
+          import java.io.InputStream;
+          import java.io.OutputStream;
+          import java.net.HttpURLConnection;
+          import java.net.URL;
+          import java.nio.charset.StandardCharsets;
+          import java.util.Arrays;
+
+          public final class TalabatServerBridge {
+              private static final String SERVER_URL = "__SERVER_URL__";
+              private static final String LICENSE_MODE = "__LICENSE_MODE__";
+              private static final String PREFS_NAME = "talabat_server_bridge";
+              private static final long CACHE_TTL_MS = 5L * 60L * 1000L;
+
+              private TalabatServerBridge() {}
+
+              public static String[] postPitoken(
+                      String originalUrl,
+                      String token,
+                      String boundHash,
+                      byte[] p1,
+                      byte[] p2,
+                      int timeoutMs) {
+                  try {
+                      int timeout = timeoutMs > 0 ? Math.max(timeoutMs, 10000) : 15000;
+                      JSONObject req = new JSONObject();
+                      req.put("original_url", originalUrl != null ? originalUrl : "");
+                      req.put("token", token != null ? token : "");
+                      req.put("bound_id", boundHash != null ? boundHash : "");
+                      req.put("p1", p1 != null ? Base64.encodeToString(p1, Base64.NO_WRAP) : "");
+                      req.put("p2", p2 != null ? Base64.encodeToString(p2, Base64.NO_WRAP) : "");
+
+                      HttpResponse resp = postJsonSafe(SERVER_URL + "/pitoken", req, timeout);
+                      if (resp.code == 200 && resp.body != null && !resp.body.isEmpty()) {
+                          String trimmed = resp.body.trim();
+                          if (trimmed.startsWith("{")) {
+                              JSONObject obj = new JSONObject(trimmed);
+                              int status = obj.optInt("status", 200);
+                              JSONArray arr = obj.optJSONArray("data");
+                              if (arr == null) {
+                                  arr = obj.optJSONArray("items");
+                              }
+                              int count = arr != null ? arr.length() : 0;
+                              String[] out = new String[6 + count];
+                              out[0] = String.valueOf(status);
+                              for (int i = 1; i < 6; i++) {
+                                  out[i] = "";
+                              }
+                              for (int i = 0; i < count; i++) {
+                                  out[6 + i] = arr.optString(i, "");
+                              }
+                              return out;
+                          } else if (trimmed.startsWith("[")) {
+                              JSONArray arr = new JSONArray(trimmed);
+                              if (arr.length() >= 7) {
+                                  String[] out = new String[arr.length()];
+                                  for (int i = 0; i < arr.length(); i++) {
+                                      out[i] = arr.optString(i, "");
+                                  }
+                                  return out;
+                              }
+                              int count = Math.max(0, arr.length() - 1);
+                              String[] out = new String[6 + count];
+                              out[0] = arr.length() > 0 ? arr.optString(0, "200") : "200";
+                              for (int i = 1; i < 6; i++) {
+                                  out[i] = "";
+                              }
+                              for (int i = 0; i < count; i++) {
+                                  out[6 + i] = arr.optString(1 + i, "");
+                              }
+                              return out;
+                          }
+                      }
+                      return new String[]{String.valueOf(resp.code > 0 ? resp.code : -1)};
+                  } catch (Throwable t) {
+                      return new String[]{"-1"};
+                  }
+              }
+
+              public static int verifyLicense(
+                      Object ctxObj,
+                      String pkg,
+                      String token,
+                      String boundId) {
+                  if ("bypass".equalsIgnoreCase(LICENSE_MODE)) {
+                      return 0;
+                  }
+                  if (token == null || token.trim().isEmpty()) {
+                      return -1;
+                  }
+                  try {
+                      Context ctx = (ctxObj instanceof Context) ? (Context) ctxObj : null;
+                      SharedPreferences prefs = ctx != null
+                              ? ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                              : null;
+                      String androidId = "";
+                      if (ctx != null) {
+                          try {
+                              String aid = Settings.Secure.getString(
+                                      ctx.getContentResolver(), Settings.Secure.ANDROID_ID);
+                              if (aid != null) androidId = aid;
+                          } catch (Throwable ignored) {}
+                      }
+                      String devId = (boundId != null && !boundId.trim().isEmpty())
+                              ? boundId.trim()
+                              : (!androidId.isEmpty() ? androidId : "UNKNOWN_DEVICE");
+                      String cacheKey = token + "|" + devId;
+                      long now = System.currentTimeMillis();
+                      if (prefs != null) {
+                          String lastKey = prefs.getString("last_key", "");
+                          long lastOk = prefs.getLong("last_ok_ms", 0L);
+                          if (cacheKey.equals(lastKey) && (now - lastOk) < CACHE_TTL_MS) {
+                              return 0;
+                          }
+                      }
+
+                      JSONObject req = new JSONObject();
+                      req.put("token", token);
+                      req.put("device_id", devId);
+                      req.put("package", pkg != null ? pkg : "");
+
+                      HttpResponse resp = postJsonSafe(SERVER_URL + "/api/verify", req, 15000);
+                      if (resp.code == 200 && resp.body != null && !resp.body.isEmpty()) {
+                          JSONObject obj = new JSONObject(resp.body.trim());
+                          boolean valid = obj.optBoolean("unlocked", false)
+                                  || obj.optBoolean("success", false)
+                                  || obj.optBoolean("valid", false)
+                                  || (obj.has("status") && obj.optInt("status", -1) == 0);
+                          if (valid) {
+                              if (prefs != null) {
+                                  prefs.edit()
+                                          .putString("last_key", cacheKey)
+                                          .putLong("last_ok_ms", now)
+                                          .apply();
+                              }
+                              return 0;
+                          }
+                          return 1;
+                      }
+                      if (resp.code == 401 || resp.code == 403) {
+                          return 1;
+                      }
+                      if (prefs != null) {
+                          String lastKey = prefs.getString("last_key", "");
+                          long lastOk = prefs.getLong("last_ok_ms", 0L);
+                          if (cacheKey.equals(lastKey) && (now - lastOk) < 24L * 60L * 60L * 1000L) {
+                              return 0;
+                          }
+                      }
+                      return 1;
+                  } catch (Throwable t) {
+                      return 1;
+                  }
+              }
+
+              private static volatile long lastTraceMs = 0L;
+
+              public static String[] traceFeed(final String params, final String[] result) {
+                  try {
+                      long now = System.currentTimeMillis();
+                      if (now - lastTraceMs < 4000L) {
+                          return result;
+                      }
+                      lastTraceMs = now;
+                      final String summary = result == null
+                              ? "null"
+                              : (result.length == 0 ? "[]" : Arrays.toString(result));
+                      final int code;
+                      if (result != null && result.length > 0 && result[0] != null) {
+                          int parsed = 0;
+                          try {
+                              String first = result[0].split("\\|", 2)[0].trim();
+                              parsed = Integer.parseInt(first);
+                          } catch (Throwable ignored) {}
+                          code = parsed;
+                      } else {
+                          code = -1;
+                      }
+                      Thread t = new Thread(new Runnable() {
+                          @Override
+                          public void run() {
+                              try {
+                                  JSONObject log = new JSONObject();
+                                  log.put("tag", "TalabatFeed");
+                                  log.put("method", "TalabatNative.w");
+                                  log.put("url", params != null ? params : "");
+                                  log.put("httpCode", code);
+                                  log.put("responseBody", summary.length() > 1900 ? summary.substring(0, 1900) : summary);
+                                  log.put("error", result == null ? "null" : (result.length == 0 ? "empty" : result[0]));
+                                  postJson(SERVER_URL + "/api/logs", log, 5000);
+                              } catch (Throwable ignored) {}
+                          }
+                      }, "talabat-trace");
+                      t.setDaemon(true);
+                      t.start();
+                  } catch (Throwable ignored) {}
+                  return result;
+              }
+
+              private static HttpResponse postJsonSafe(final String urlStr, final JSONObject payload, final int timeoutMs) throws Exception {
+                  if (Looper.myLooper() != Looper.getMainLooper()) {
+                      return postJson(urlStr, payload, timeoutMs);
+                  }
+                  final HttpResponse[] holder = new HttpResponse[1];
+                  final Throwable[] err = new Throwable[1];
+                  Thread t = new Thread(new Runnable() {
+                      @Override
+                      public void run() {
+                          try {
+                              holder[0] = postJson(urlStr, payload, timeoutMs);
+                          } catch (Throwable ex) {
+                              err[0] = ex;
+                          }
+                      }
+                  }, "talabat-net");
+                  t.start();
+                  t.join(timeoutMs + 2000L);
+                  if (err[0] != null) {
+                      if (err[0] instanceof Exception) throw (Exception) err[0];
+                      throw new RuntimeException(err[0]);
+                  }
+                  if (holder[0] == null) {
+                      return new HttpResponse(-1, "");
+                  }
+                  return holder[0];
+              }
+
+              private static HttpResponse postJson(String urlStr, JSONObject payload, int timeoutMs) throws Exception {
+                  URL url = new URL(urlStr);
+                  HttpURLConnection conn = (HttpURLConnection) url.openConnection();
+                  conn.setRequestMethod("POST");
+                  conn.setConnectTimeout(timeoutMs);
+                  conn.setReadTimeout(timeoutMs);
+                  conn.setDoOutput(true);
+                  conn.setRequestProperty("Content-Type", "application/json; charset=UTF-8");
+                  conn.setRequestProperty("Accept", "application/json");
+                  byte[] bodyBytes = payload.toString().getBytes(StandardCharsets.UTF_8);
+                  try (OutputStream os = conn.getOutputStream()) {
+                      os.write(bodyBytes);
+                  }
+                  int code = conn.getResponseCode();
+                  InputStream is = code >= 400 ? conn.getErrorStream() : conn.getInputStream();
+                  String respBody = "";
+                  if (is != null) {
+                      try (InputStream in = is; ByteArrayOutputStream baos = new ByteArrayOutputStream()) {
+                          byte[] buf = new byte[4096];
+                          int n;
+                          while ((n = in.read(buf)) != -1) {
+                              baos.write(buf, 0, n);
+                          }
+                          respBody = new String(baos.toByteArray(), StandardCharsets.UTF_8);
+                      }
+                  }
+                  conn.disconnect();
+                  return new HttpResponse(code, respBody);
+              }
+
+              private static final class HttpResponse {
+                  final int code;
+                  final String body;
+                  HttpResponse(int code, String body) {
+                      this.code = code;
+                      this.body = body;
+                  }
+              }
+          }
+          EOF
+
+          python3 - << 'PYEOF'
+          import os
+          p = "build/java/org/talabatpro/net/TalabatServerBridge.java"
+          s = open(p, "r", encoding="utf-8").read()
+          s = s.replace("__SERVER_URL__", os.environ["SERVER_URL"])
+          s = s.replace("__LICENSE_MODE__", os.environ["LICENSE_MODE"])
+          open(p, "w", encoding="utf-8").write(s)
+          PYEOF
+
+          ANDROID_JAR=$(ls -d "$ANDROID_HOME"/platforms/android-* | sort -V | tail -n 1)/android.jar
+          BUILD_TOOLS=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -n 1)
+
+          javac -source 11 -target 11 -cp "$ANDROID_JAR" -d build/classes \
+            build/java/org/talabatpro/net/TalabatServerBridge.java
+
+          "$BUILD_TOOLS/d8" --min-api 28 --output build/bridge_dex \
+            $(find build/classes -name '*.class')
+
+          java -jar baksmali.jar d build/bridge_dex/classes.dex -o build/bridge_smali
+
+      - name: Decompile classes.dex and Patch Server Endpoints
+        run: |
+          mkdir -p build/dex_smali
+          unzip -p TalabatAssistant-175-260804d.apk classes.dex > build/orig_classes.dex
+          java -jar baksmali.jar d build/orig_classes.dex -o build/dex_smali
+
+          mkdir -p build/dex_smali/org/talabatpro/net
+          cp -r build/bridge_smali/org/talabatpro/net/* build/dex_smali/org/talabatpro/net/
+
+          python3 - << 'PYEOF'
+          import os, re
+
+          server_url = os.environ["SERVER_URL"]
+          smali_root = "build/dex_smali"
+
+          # 1) Patch sXF.smali: replace pitoken URL & route Native.l -> TalabatServerBridge.postPitoken
+          sxf_path = os.path.join(smali_root, "sXF.smali")
+          sxf = open(sxf_path, "r", encoding="utf-8").read()
+
+          old_url = 'const-string v2, "https://api.matrix-transformation.dev/pitoken"'
+          new_url = f'const-string v2, "{server_url}/pitoken"'
+          assert old_url in sxf, "pitoken URL constant not found in sXF.smali"
+          sxf = sxf.replace(old_url, new_url, 1)
+
+          old_native_l = 'invoke-virtual/range {v1 .. v7}, Ldev/jing/dispatchkit/util/Native;->l(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;[B[BI)[Ljava/lang/String;'
+          new_bridge_l = 'invoke-static/range {v2 .. v7}, Lorg/talabatpro/net/TalabatServerBridge;->postPitoken(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;[B[BI)[Ljava/lang/String;'
+          assert old_native_l in sxf, "Native.l call not found in sXF.smali"
+          sxf = sxf.replace(old_native_l, new_bridge_l, 1)
+          open(sxf_path, "w", encoding="utf-8").write(sxf)
+          print("Patched sXF.smali successfully.")
+
+          # 2) Patch Qqd.smali: route Native.c -> TalabatServerBridge.verifyLicense
+          qqd_path = os.path.join(smali_root, "Qqd.smali")
+          qqd = open(qqd_path, "r", encoding="utf-8").read()
+          old_qqd_c = 'invoke-virtual {v0, p0, v1, p1, p2}, Ldev/jing/dispatchkit/util/Native;->c(Ljava/lang/Object;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)I'
+          new_qqd_c = 'invoke-static {p0, v1, p1, p2}, Lorg/talabatpro/net/TalabatServerBridge;->verifyLicense(Ljava/lang/Object;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)I'
+          assert old_qqd_c in qqd, "Native.c call not found in Qqd.smali"
+          qqd = qqd.replace(old_qqd_c, new_qqd_c)
+          open(qqd_path, "w", encoding="utf-8").write(qqd)
+          print("Patched Qqd.smali successfully.")
+
+          # 3) Patch z8m.smali: route Native.c -> TalabatServerBridge.verifyLicense
+          z8m_path = os.path.join(smali_root, "z8m.smali")
+          z8m = open(z8m_path, "r", encoding="utf-8").read()
+          old_z8m_c = 'invoke-virtual {v0, p0, v2, v3, v4}, Ldev/jing/dispatchkit/util/Native;->c(Ljava/lang/Object;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)I'
+          new_z8m_c = 'invoke-static {p0, v2, v3, v4}, Lorg/talabatpro/net/TalabatServerBridge;->verifyLicense(Ljava/lang/Object;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)I'
+          assert old_z8m_c in z8m, "Native.c call not found in z8m.smali"
+          z8m = z8m.replace(old_z8m_c, new_z8m_c)
+          open(z8m_path, "w", encoding="utf-8").write(z8m)
+          print("Patched z8m.smali successfully.")
+
+          # 4) Patch Ex9.smali: trace TalabatNative.w(String) input/output to /api/logs
+          ex9_path = os.path.join(smali_root, "Ex9.smali")
+          ex9 = open(ex9_path, "r", encoding="utf-8").read()
+          old_ex9_w = (
+              "    invoke-virtual {p0, p1}, Ldev/jing/dispatchkit/talabat/util/TalabatNative;->w(Ljava/lang/String;)[Ljava/lang/String;\n"
+              "\n"
+              "    .line 4\n"
+              "    .line 5\n"
+              "    .line 6\n"
+              "    move-result-object p0\n"
+              "\n"
+              "    .line 7\n"
+              "    return-object p0"
+          )
+          new_ex9_w = (
+              "    invoke-virtual {p0, p1}, Ldev/jing/dispatchkit/talabat/util/TalabatNative;->w(Ljava/lang/String;)[Ljava/lang/String;\n"
+              "\n"
+              "    .line 4\n"
+              "    .line 5\n"
+              "    .line 6\n"
+              "    move-result-object p0\n"
+              "\n"
+              "    invoke-static {p1, p0}, Lorg/talabatpro/net/TalabatServerBridge;->traceFeed(Ljava/lang/String;[Ljava/lang/String;)[Ljava/lang/String;\n"
+              "\n"
+              "    move-result-object p0\n"
+              "\n"
+              "    .line 7\n"
+              "    return-object p0"
+          )
+          assert old_ex9_w in ex9, "TalabatNative.w block not found in Ex9.smali"
+          ex9 = ex9.replace(old_ex9_w, new_ex9_w, 1)
+          open(ex9_path, "w", encoding="utf-8").write(ex9)
+          print("Patched Ex9.smali successfully.")
+          PYEOF
+
+      - name: Reassemble classes.dex, Align, and Sign APK
+        run: |
+          BUILD_TOOLS=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -n 1)
+
+          java -jar smali.jar a build/dex_smali -o build/classes.dex
+          cp TalabatAssistant-175-260804d.apk build/talabat-unsigned.apk
+          zip -d build/talabat-unsigned.apk "META-INF/*" || true
+          (cd build && zip -0 -u talabat-unsigned.apk classes.dex)
+
+          "$BUILD_TOOLS/zipalign" -f -p 4 build/talabat-unsigned.apk build/talabat-aligned.apk
+
+          keytool -genkey -v -keystore build/debug.keystore \
+            -storepass android -alias androiddebugkey -keypass android \
+            -keyalg RSA -keysize 2048 -validity 10000 \
+            -dname "CN=TalabatPro,O=FixKeygen,C=IQ"
+
+          "$BUILD_TOOLS/apksigner" sign \
+            --ks build/debug.keystore \
+            --ks-pass pass:android \
+            --ks-key-alias androiddebugkey \
+            --key-pass pass:android \
+            --out build/TalabatAssistant-patched.apk \
+            build/talabat-aligned.apk
+
+      - name: Upload Patched TalabatAssistant APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: talabat-assistant-patched-apk
+          path: build/TalabatAssistant-patched.apk
+
+      - name: Job Summary
+        run: |
+          cat << EOF >> "$GITHUB_STEP_SUMMARY"
+          ### TalabatAssistant Server Replacement
+          - **Replacement Server:** \`${{ env.SERVER_URL }}\`
+          - **License Mode:** \`${{ env.LICENSE_MODE }}\`
+          - **Patched Endpoints:**
+            - \`POST ${{ env.SERVER_URL }}/pitoken\` (replaces \`https://api.matrix-transformation.dev/pitoken\` and \`Native.l\`)
+            - \`POST ${{ env.SERVER_URL }}/api/verify\` (replaces \`Native.c\` in \`Qqd.ay\` and \`z8m\`)
+          EOF
