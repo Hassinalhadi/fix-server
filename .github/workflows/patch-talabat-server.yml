@@ -408,6 +408,19 @@ jobs:
           ex9 = ex9.replace(old_ex9_w, new_ex9_w, 1)
           open(ex9_path, "w", encoding="utf-8").write(ex9)
           print("Patched Ex9.smali successfully.")
+
+          # 5) Patch Lj7M.smali: force Lj7M.W() -> false so Lj7M$b.u calls LAUO.o -> TalabatServerBridge.fetchFeed directly instead of WebView fetch()
+          j7m_path = os.path.join(smali_root, "Lj7M.smali")
+          j7m = open(j7m_path, "r", encoding="utf-8").read()
+          j7m_new, count = re.subn(
+              r"iget-boolean\s+([vp]\d+),\s+[vp]\d+,\s+Lj7M;->U:Z",
+              lambda m: f"const/4 {m.group(1)}, 0x0",
+              j7m,
+              count=1,
+          )
+          assert count == 1, "Lj7M.U iget-boolean not found in Lj7M.smali"
+          open(j7m_path, "w", encoding="utf-8").write(j7m_new)
+          print("Patched Lj7M.smali successfully.")
           PYEOF
 
       - name: Reassemble classes.dex, Align, and Sign APK
@@ -449,5 +462,5 @@ jobs:
           - **Patched Endpoints:**
             - \`POST ${{ env.SERVER_URL }}/pitoken\` (replaces \`https://api.matrix-transformation.dev/pitoken\` and \`Native.l\`)
             - \`POST ${{ env.SERVER_URL }}/api/verify\` (replaces \`Native.c\` in \`Qqd.ay\` and \`z8m\`)
-            - \`POST ${{ env.SERVER_URL }}/api/feed\` (replaces \`TalabatNative.w\` in \`Ex9\`)
+            - \`POST ${{ env.SERVER_URL }}/api/feed\` (replaces \`TalabatNative.w\` in \`Ex9\` and routes \`Lj7M\` directly via \`LAUO.o\`)
           EOF
