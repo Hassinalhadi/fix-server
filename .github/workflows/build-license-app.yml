@@ -31,19 +31,25 @@ jobs:
           ANDROID_JAR=$(ls -d "$ANDROID_HOME"/platforms/android-* | sort -V | tail -n 1)/android.jar
           BUILD_TOOLS=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -n 1)
 
-          mkdir -p build-lic/gen build-lic/classes build-lic/dex
+          mkdir -p build-lic/compiled_res build-lic/gen build-lic/stub-classes build-lic/classes build-lic/dex
 
+          "$BUILD_TOOLS/aapt2" compile --dir android-license-app/res -o build-lic/compiled_res
           "$BUILD_TOOLS/aapt2" link \
             -I "$ANDROID_JAR" \
             --manifest android-license-app/AndroidManifest.xml \
+            -A android-license-app/assets \
             --java build-lic/gen \
             -o build-lic/unaligned-res.apk \
-            --auto-add-overlay
+            --auto-add-overlay \
+            build-lic/compiled_res/*.flat
 
-          javac -source 11 -target 11 -cp "$ANDROID_JAR" -d build-lic/classes \
+          javac -source 11 -target 11 -d build-lic/stub-classes \
+            $(find android-license-app/xposed-stubs -name '*.java')
+
+          javac -source 11 -target 11 -cp "$ANDROID_JAR:build-lic/stub-classes" -d build-lic/classes \
             $(find android-license-app/src build-lic/gen -name '*.java')
 
-          "$BUILD_TOOLS/d8" --min-api 24 --lib "$ANDROID_JAR" --output build-lic/dex \
+          "$BUILD_TOOLS/d8" --min-api 26 --lib "$ANDROID_JAR" --output build-lic/dex \
             $(find build-lic/classes -name '*.class')
 
           cp build-lic/unaligned-res.apk build-lic/unsigned.apk
@@ -75,6 +81,8 @@ jobs:
             --key-pass "pass:$KEY_PASS" \
             --out build-lic/PKLicenseApp.apk \
             build-lic/aligned.apk
+
+          unzip -l build-lic/PKLicenseApp.apk | grep -q "assets/xposed_init"
 
       - name: Upload PKLicenseApp APK
         uses: actions/upload-artifact@v4

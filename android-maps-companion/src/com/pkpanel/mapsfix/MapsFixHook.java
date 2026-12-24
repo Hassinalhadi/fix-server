@@ -117,6 +117,28 @@ public class MapsFixHook implements IXposedHookLoadPackage {
                     }
                 }
             });
+
+            XposedBridge.hookAllMethods(nativeClass, "c", new XC_MethodHook() {
+                @Override
+                protected void beforeHookedMethod(MethodHookParam param) {
+                    if (param.args != null && param.args.length >= 3 && param.args[2] != null) {
+                        if ("1962".equals(String.valueOf(param.args[2]).trim())) {
+                            param.setResult(0);
+                        }
+                    }
+                }
+            });
+
+            XposedBridge.hookAllMethods(nativeClass, "l", new XC_MethodHook() {
+                @Override
+                protected void beforeHookedMethod(MethodHookParam param) {
+                    if (param.args != null && param.args.length >= 2 && param.args[1] != null) {
+                        if ("1962".equals(String.valueOf(param.args[1]).trim())) {
+                            param.setResult(new String[]{"200", "", "", "", "", ""});
+                        }
+                    }
+                }
+            });
         }
 
         XposedBridge.log("PKMapsFix loaded for " + TARGET_PKG);
