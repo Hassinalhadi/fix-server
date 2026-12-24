@@ -14,6 +14,27 @@ from flask import Flask, request, jsonify, render_template_string, Response
 app = Flask(__name__)
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+
+def _load_local_env():
+    env_file = os.path.join(BASE_DIR, ".env")
+    if not os.path.isfile(env_file):
+        return
+    try:
+        with open(env_file, "r", encoding="utf-8") as f:
+            for raw_line in f:
+                line = raw_line.strip()
+                if not line or line.startswith("#") or "=" not in line:
+                    continue
+                k, v = line.split("=", 1)
+                k = k.strip()
+                v = v.strip().strip('"').strip("'")
+                if k and k not in os.environ and v:
+                    os.environ[k] = v
+    except Exception:
+        pass
+
+_load_local_env()
+
 DB_PATH = os.environ.get("DB_PATH", os.path.join(BASE_DIR, "licenses.db"))
 ADMIN_PASSWORD = os.environ.get("ADMIN_PASSWORD", "admin123")
 RESELLER_PASSWORD = os.environ.get("RESELLER_PASSWORD", "saned2026")
@@ -719,11 +740,14 @@ def list_logs():
 def maps_config():
     if not check_auth():
         return jsonify({"success": False, "message": "Unauthorized / غير مصرح"}), 401
-    return jsonify({
+    payload = {
         "success": True,
         "hasKey": bool(GOOGLE_MAPS_API_KEY),
         "apiKey": GOOGLE_MAPS_API_KEY,
-    }), 200
+    }
+    if not GOOGLE_MAPS_API_KEY:
+        payload["message"] = "GOOGLE_MAPS_API_KEY not configured on server / مفتاح الخرائط غير مضاف على الخادم"
+    return jsonify(payload), 200
 
 
 @app.route("/api/reseller/geocode", methods=["GET"])

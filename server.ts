@@ -707,6 +707,9 @@ app.get("/api/reseller/maps-config", (req, res) => {
     success: true,
     hasKey: Boolean(GOOGLE_MAPS_API_KEY),
     apiKey: GOOGLE_MAPS_API_KEY,
+    ...(GOOGLE_MAPS_API_KEY
+      ? {}
+      : { message: "GOOGLE_MAPS_API_KEY not configured on server / مفتاح الخرائط غير مضاف على الخادم" }),
   });
 });
 

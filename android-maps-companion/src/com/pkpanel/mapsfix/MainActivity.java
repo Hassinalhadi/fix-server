@@ -177,6 +177,10 @@ public class MainActivity extends Activity {
                                         .putString(KEY_SERVER_URL, baseUrl)
                                         .commit();
                                 Toast.makeText(MainActivity.this, "تم جلب المفتاح وحفظه بنجاح ✓", Toast.LENGTH_LONG).show();
+                            } else if (code == 200) {
+                                Toast.makeText(MainActivity.this,
+                                        "الخادم متصل (200) لكن مفتاح GOOGLE_MAPS_API_KEY غير مضاف على الخادم. أضفه في إعدادات الخادم أو اكتبه في الأعلى ثم احفظ.",
+                                        Toast.LENGTH_LONG).show();
                             } else {
                                 Toast.makeText(MainActivity.this,
                                         obj.optString("message", "تعذر جلب المفتاح (" + code + ")"),
