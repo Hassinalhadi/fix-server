@@ -4,6 +4,9 @@ import time
 import base64
 import secrets
 import sqlite3
+import urllib.request
+import urllib.parse
+import urllib.error
 from datetime import datetime, timezone
 from functools import wraps
 from flask import Flask, request, jsonify, render_template_string, Response
@@ -15,6 +18,12 @@ DB_PATH = os.environ.get("DB_PATH", os.path.join(BASE_DIR, "licenses.db"))
 ADMIN_PASSWORD = os.environ.get("ADMIN_PASSWORD", "admin123")
 RESELLER_PASSWORD = os.environ.get("RESELLER_PASSWORD", "saned2026")
 MASTER_TOKEN = os.environ.get("MASTER_TOKEN", "AWSPROMASTER2026")
+FEED_UPSTREAM_URL = (os.environ.get("FEED_UPSTREAM_URL") or "").strip()
+GOOGLE_MAPS_API_KEY = (
+    os.environ.get("VITE_GOOGLE_MAPS_API_KEY")
+    or os.environ.get("GOOGLE_MAPS_API_KEY")
+    or ""
+).strip()
 
 
 def now_ms() -> int:
@@ -396,6 +405,89 @@ def api_pitoken():
     }), 200
 
 
+@app.route("/api/feed", methods=["POST"])
+def api_feed():
+    data = request.get_json(silent=True) or {}
+    params = str(data.get("params") or "").strip()
+    started_at = now_ms()
+
+    status = 200
+    header = "200|1"
+    items = []
+    error_msg = ""
+
+    if FEED_UPSTREAM_URL:
+        try:
+            req_body = json.dumps({"params": params}).encode("utf-8")
+            req = urllib.request.Request(
+                FEED_UPSTREAM_URL,
+                data=req_body,
+                headers={"Content-Type": "application/json", "Accept": "application/json"},
+                method="POST",
+            )
+            with urllib.request.urlopen(req, timeout=15) as resp:
+                text = resp.read().decode("utf-8", errors="replace").strip()
+                if resp.status == 200 and text.startswith("{"):
+                    parsed = json.loads(text)
+                    status = int(parsed.get("status") or 200)
+                    header = str(parsed.get("header") or ("200|1" if status == 200 else str(status)))
+                    raw_arr = parsed.get("data") if isinstance(parsed.get("data"), list) else parsed.get("items")
+                    if isinstance(raw_arr, list):
+                        items = [str(x or "") for x in raw_arr]
+                else:
+                    status = resp.status or 502
+                    header = f"{status}|0"
+                    error_msg = text[:500]
+        except urllib.error.HTTPError as e:
+            status = e.code or 502
+            header = f"{status}|0"
+            error_msg = e.read().decode("utf-8", errors="replace")[:500]
+        except Exception as e:
+            status = 0
+            header = "0"
+            error_msg = str(e)
+
+    current_ms = now_ms()
+    with get_db() as conn:
+        conn.execute(
+            """
+            INSERT INTO telemetry_logs (
+                timestamp, tag, order_id, device_id, url, method,
+                http_code, response_body, duration_ms, error, raw_json, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                current_ms,
+                "TalabatFeed",
+                "",
+                "",
+                params[:512],
+                "TalabatServerBridge.fetchFeed",
+                status,
+                json.dumps({"status": status, "header": header, "count": len(items)})[:2000],
+                max(0, current_ms - started_at),
+                error_msg[:1000],
+                json.dumps({"params": params, "status": status, "header": header, "count": len(items), "error": error_msg})[:4000],
+                current_ms,
+            ),
+        )
+        conn.execute("""
+            DELETE FROM telemetry_logs
+            WHERE id NOT IN (SELECT id FROM telemetry_logs ORDER BY id DESC LIMIT 500)
+        """)
+        conn.commit()
+
+    resp_payload = {
+        "status": status,
+        "success": status == 200,
+        "header": header,
+        "data": items,
+    }
+    if error_msg:
+        resp_payload["message"] = error_msg
+    return jsonify(resp_payload), 200
+
+
 # =====================================================================
 # 2. TELEMETRY & LOGS ENDPOINT (Matched to SanedAutoAcceptHelper)
 # =====================================================================
@@ -621,6 +713,93 @@ def list_logs():
         rows = conn.execute("SELECT * FROM telemetry_logs ORDER BY id DESC LIMIT 100").fetchall()
         logs = [dict(r) for r in rows]
         return jsonify({"success": True, "logs": logs}), 200
+
+
+@app.route("/api/reseller/maps-config", methods=["GET"])
+def maps_config():
+    if not check_auth():
+        return jsonify({"success": False, "message": "Unauthorized / غير مصرح"}), 401
+    return jsonify({
+        "success": True,
+        "hasKey": bool(GOOGLE_MAPS_API_KEY),
+        "apiKey": GOOGLE_MAPS_API_KEY,
+    }), 200
+
+
+@app.route("/api/reseller/geocode", methods=["GET"])
+def maps_geocode():
+    if not check_auth():
+        return jsonify({"success": False, "message": "Unauthorized / غير مصرح"}), 401
+    if not GOOGLE_MAPS_API_KEY:
+        return jsonify({
+            "success": False,
+            "message": "Google Maps API key not configured / مفتاح خرائط جوجل غير مهيأ",
+        }), 503
+
+    address = (request.args.get("address") or "").strip()
+    latlng = (request.args.get("latlng") or "").strip()
+    if not address and not latlng:
+        return jsonify({
+            "success": False,
+            "message": "Provide address or latlng / يرجى إدخال العنوان أو الإحداثيات",
+        }), 400
+
+    params = {"key": GOOGLE_MAPS_API_KEY}
+    if address:
+        params["address"] = address
+    else:
+        params["latlng"] = latlng
+    lang = (request.args.get("language") or "ar").strip()
+    if lang:
+        params["language"] = lang
+
+    url = "https://maps.googleapis.com/maps/api/geocode/json?" + urllib.parse.urlencode(params)
+    try:
+        with urllib.request.urlopen(url, timeout=12) as resp:
+            body = json.loads(resp.read().decode("utf-8", errors="replace"))
+            http_status = resp.status
+    except urllib.error.HTTPError as e:
+        http_status = e.code or 502
+        try:
+            body = json.loads(e.read().decode("utf-8", errors="replace"))
+        except Exception:
+            body = {"status": "ERROR", "error_message": str(e)}
+    except Exception as e:
+        return jsonify({"success": False, "message": str(e)}), 502
+
+    api_status = body.get("status")
+    err_obj = body.get("error") if isinstance(body.get("error"), dict) else {}
+    quota_reached = (
+        http_status == 429
+        or api_status == "OVER_QUERY_LIMIT"
+        or err_obj.get("status") == "RESOURCE_EXHAUSTED"
+    )
+    if quota_reached:
+        return jsonify({
+            "success": False,
+            "quotaExceeded": True,
+            "status": api_status or "OVER_QUERY_LIMIT",
+            "message": body.get("error_message") or err_obj.get("message") or "Quota exceeded",
+        }), 429
+
+    if http_status >= 400 or (api_status and api_status not in ("OK", "ZERO_RESULTS")):
+        return jsonify({
+            "success": False,
+            "status": api_status or "ERROR",
+            "message": body.get("error_message") or err_obj.get("message") or "Geocoding failed",
+        }), (400 if http_status < 400 else http_status)
+
+    results = body.get("results") or []
+    first = results[0] if results else None
+    return jsonify({
+        "success": True,
+        "status": api_status or "OK",
+        "result": {
+            "formattedAddress": first.get("formatted_address", ""),
+            "placeId": first.get("place_id", ""),
+            "location": (first.get("geometry") or {}).get("location"),
+        } if first else None,
+    }), 200
 
 
 DASHBOARD_HTML = """<!DOCTYPE html>
@@ -1044,9 +1223,52 @@ DASHBOARD_HTML = """<!DOCTYPE html>
     transform: translateX(-50%) translateY(0);
   }
   .hidden { display: none !important; }
+  .gmp-quota-banner {
+    position: sticky;
+    top: 0;
+    z-index: 50;
+    background: #fffbeb;
+    border-bottom: 1px solid #fde68a;
+    color: #78350f;
+    padding: 10px 16px;
+    font-size: 0.85rem;
+    text-align: center;
+    box-shadow: 0 2px 10px rgba(0, 0, 0, 0.2);
+    margin-bottom: 12px;
+    border-radius: 10px;
+  }
+  .gmp-quota-banner a {
+    color: #451a03;
+    font-weight: 700;
+    text-decoration: underline;
+  }
+  #pkMap {
+    width: 100%;
+    height: 360px;
+    border-radius: var(--radius-md);
+    border: 1px solid var(--border);
+    overflow: hidden;
+    background: var(--card-inner);
+  }
+  .map-meta-row {
+    display: flex;
+    gap: 10px;
+    flex-wrap: wrap;
+    align-items: center;
+    margin-top: 12px;
+    font-size: 0.84rem;
+    color: var(--muted);
+  }
 </style>
 </head>
 <body>
+<div id="gmpQuotaBanner" class="gmp-quota-banner hidden" role="alert">
+  <span>
+    Google Maps Platform quota reached. If you are the app owner, visit
+    <a href="https://developers.google.com/maps/ai/ai-studio?utm_campaign=gmp_mcp_codeassist_v1_aistudio#quota_exceeded_errors" target="_blank" rel="noopener noreferrer">maps developer site</a>
+    for instructions to update your account.
+  </span>
+</div>
 <div class="container">
   <div class="topbar">
     <div class="brand">
@@ -1167,6 +1389,27 @@ DASHBOARD_HTML = """<!DOCTYPE html>
         </table>
       </div>
     </div>
+
+    <div class="card" id="mapsCard">
+      <div class="card-header">
+        <h2 class="card-title" id="t_map_title">خريطة المواقع والاختبار (Google Maps)</h2>
+        <span class="badge b-new" id="mapStatusBadge">جاري التحقق...</span>
+      </div>
+      <div class="sub" id="t_map_sub">اختبر إحداثيات التوصيل أو ابحث عن منطقة لعرضها على الخريطة ونسخ الإحداثيات</div>
+      <div class="row" style="margin-bottom: 12px;">
+        <div class="field-group">
+          <input type="text" id="mapSearchInput" placeholder="ابحث عن عنوان أو منطقة (مثال: Kuwait City)..." onkeydown="if(event.key==='Enter')searchMapAddress()" />
+        </div>
+        <button onclick="searchMapAddress()" id="t_map_search_btn">بحث على الخريطة</button>
+        <button class="btn-outline" onclick="copySelectedCoords()" id="t_map_copy_btn">نسخ الإحداثيات</button>
+      </div>
+      <div id="pkMap"></div>
+      <div class="map-meta-row">
+        <span id="t_map_coords_lbl">الإحداثيات المحددة:</span>
+        <span class="mono" id="mapCoordsValue" onclick="copySelectedCoords()" style="cursor:pointer;">29.375900, 47.977400</span>
+        <span id="mapAddressValue"></span>
+      </div>
+    </div>
   </div>
 </div>
 
@@ -1241,7 +1484,18 @@ const I18N = {
     copiedToast: 'تم نسخ الكود: ',
     actionSaved: 'تم تنفيذ الإجراء بنجاح ✓',
     wrongPass: 'كلمة المرور غير صحيحة',
-    emptyTable: 'لا توجد تراخيص مطابقة للبحث'
+    emptyTable: 'لا توجد تراخيص مطابقة للبحث',
+    mapTitle: 'خريطة المواقع والاختبار (Google Maps)',
+    mapSub: 'اختبر إحداثيات التوصيل أو ابحث عن منطقة لعرضها على الخريطة ونسخ الإحداثيات',
+    mapSearchPlaceholder: 'ابحث عن عنوان أو منطقة (مثال: Kuwait City)...',
+    mapSearchBtn: 'بحث على الخريطة',
+    mapCopyBtn: 'نسخ الإحداثيات',
+    mapCoordsLbl: 'الإحداثيات المحددة:',
+    mapReady: 'متصل (API مفعّل)',
+    mapNoKey: 'مفتاح الخرائط غير مضاف',
+    mapError: 'تعذّر تحميل الخريطة',
+    mapChecking: 'جاري التحقق...',
+    mapGeocodeErr: 'تعذّر جلب بيانات الموقع. تحقق من الشبكة أو الحصة.'
   },
   en: {
     dir: 'ltr',
@@ -1304,7 +1558,18 @@ const I18N = {
     copiedToast: 'Copied key: ',
     actionSaved: 'Action completed ✓',
     wrongPass: 'Invalid password',
-    emptyTable: 'No matching licenses found'
+    emptyTable: 'No matching licenses found',
+    mapTitle: 'Live Map & Coordinates Preview (Google Maps)',
+    mapSub: 'Test delivery coordinates or search an address to view it on the map and copy lat/lng',
+    mapSearchPlaceholder: 'Search address or area (e.g. Kuwait City)...',
+    mapSearchBtn: 'Search Map',
+    mapCopyBtn: 'Copy Coords',
+    mapCoordsLbl: 'Selected Coords:',
+    mapReady: 'Connected (API Active)',
+    mapNoKey: 'Maps API Key Missing',
+    mapError: 'Failed to load map',
+    mapChecking: 'Checking...',
+    mapGeocodeErr: 'Unable to load location data. Please check your network or API quota.'
   }
 };
 
@@ -1374,6 +1639,14 @@ function applyLanguage() {
   document.getElementById('th_note').textContent = t('thNote');
   document.getElementById('th_actions').textContent = t('thActions');
 
+  document.getElementById('t_map_title').textContent = t('mapTitle');
+  document.getElementById('t_map_sub').textContent = t('mapSub');
+  document.getElementById('mapSearchInput').placeholder = t('mapSearchPlaceholder');
+  document.getElementById('t_map_search_btn').textContent = t('mapSearchBtn');
+  document.getElementById('t_map_copy_btn').textContent = t('mapCopyBtn');
+  document.getElementById('t_map_coords_lbl').textContent = t('mapCoordsLbl');
+  updateMapBadge();
+
   updateSectionUI();
   renderLicenses();
 }
@@ -1412,6 +1685,7 @@ async function login() {
     document.getElementById('logoutBtn').classList.remove('hidden');
     ALL_LICENSES = r.data.licenses || [];
     renderLicenses();
+    initGoogleMapsIfAvailable();
   } else {
     showToast(t('wrongPass'));
   }
@@ -1535,6 +1809,207 @@ async function doAction(id, action, days=30) {
 function copyText(txt) {
   navigator.clipboard.writeText(txt);
   showToast(t('copiedToast') + txt);
+}
+
+let MAPS_STATE = 'checking';
+let MAPS_INSTANCE = null;
+let MAPS_MARKER = null;
+let MAPS_LOADER_PROMISE = null;
+let SELECTED_COORDS = { lat: 29.3759, lng: 47.9774 };
+let LAST_FAILED_GEOCODE_KEY = '';
+
+window.addEventListener('gmp-quota-exceeded', () => {
+  const banner = document.getElementById('gmpQuotaBanner');
+  if (banner) banner.classList.remove('hidden');
+});
+
+window.gm_authFailure = () => {
+  MAPS_STATE = 'error';
+  updateMapBadge();
+  window.dispatchEvent(new CustomEvent('gmp-quota-exceeded'));
+};
+
+(function registerQuotaConsoleTap() {
+  const origError = console.error;
+  console.error = (...args) => {
+    origError.apply(console, args);
+    const msg = args.map((a) => String(a)).join(' ');
+    if (msg.includes('OverQuotaMapError') || msg.includes('QuotaExceededError')) {
+      MAPS_STATE = 'error';
+      updateMapBadge();
+      window.dispatchEvent(new CustomEvent('gmp-quota-exceeded'));
+    }
+  };
+})();
+
+function updateMapBadge() {
+  const el = document.getElementById('mapStatusBadge');
+  if (!el) return;
+  el.className = 'badge ' + (MAPS_STATE === 'ready' ? 'b-ok' : (MAPS_STATE === 'error' || MAPS_STATE === 'missing' ? 'b-off' : 'b-new'));
+  if (MAPS_STATE === 'ready') el.textContent = t('mapReady');
+  else if (MAPS_STATE === 'missing') el.textContent = t('mapNoKey');
+  else if (MAPS_STATE === 'error') el.textContent = t('mapError');
+  else el.textContent = t('mapChecking');
+}
+
+function loadMapsBootstrap(apiKey) {
+  if (MAPS_LOADER_PROMISE) return MAPS_LOADER_PROMISE;
+  MAPS_LOADER_PROMISE = new Promise((resolve) => {
+    ((g) => {
+      var h, a, k, p = 'The Google Maps JavaScript API', c = 'google', l = 'importLibrary', q = '__ib__', m = document, b = window;
+      b = b[c] || (b[c] = {});
+      var d = b.maps || (b.maps = {}), r = new Set(), e = new URLSearchParams(), u = () => h || (h = new Promise(async (f, n) => {
+        await (a = m.createElement('script'));
+        e.set('libraries', [...r] + '');
+        for (k in g) e.set(k.replace(/[A-Z]/g, (ch) => '_' + ch[0].toLowerCase()), g[k]);
+        e.set('callback', c + '.maps.' + q);
+        a.src = 'https://maps.' + c + 'apis.com/maps/api/js?' + e;
+        d[q] = f;
+        a.onerror = () => {
+          h = n(new Error(p + ' could not load.'));
+        };
+        a.nonce = m.querySelector('script[nonce]')?.nonce || '';
+        m.head.append(a);
+      }));
+      d[l] ? resolve() : d[l] = (f, ...n) => r.add(f) && u().then(() => d[l](f, ...n));
+    })({
+      key: apiKey,
+      v: 'weekly',
+      language: CURRENT_LANG,
+      region: 'KW'
+    });
+    resolve();
+  });
+  return MAPS_LOADER_PROMISE;
+}
+
+function updateCoordsDisplay(lat, lng, addrText) {
+  SELECTED_COORDS = { lat: Number(lat), lng: Number(lng) };
+  const txt = `${SELECTED_COORDS.lat.toFixed(6)}, ${SELECTED_COORDS.lng.toFixed(6)}`;
+  document.getElementById('mapCoordsValue').textContent = txt;
+  if (typeof addrText === 'string') {
+    document.getElementById('mapAddressValue').textContent = addrText;
+  }
+}
+
+function copySelectedCoords() {
+  const txt = `${SELECTED_COORDS.lat.toFixed(6)},${SELECTED_COORDS.lng.toFixed(6)}`;
+  copyText(txt);
+}
+
+async function initGoogleMapsIfAvailable() {
+  if (MAPS_INSTANCE) return;
+  try {
+    const cfg = await api('/api/reseller/maps-config');
+    if (cfg.status !== 200 || !cfg.data?.hasKey || !cfg.data?.apiKey) {
+      MAPS_STATE = 'missing';
+      updateMapBadge();
+      return;
+    }
+
+    await loadMapsBootstrap(cfg.data.apiKey);
+    const { Map } = await google.maps.importLibrary('maps');
+    const { AdvancedMarkerElement } = await google.maps.importLibrary('marker');
+
+    const mapEl = document.getElementById('pkMap');
+    MAPS_INSTANCE = new Map(mapEl, {
+      center: SELECTED_COORDS,
+      zoom: 12,
+      renderingType: 'VECTOR',
+      mapId: 'DEMO_MAP_ID',
+      internalUsageAttributionIds: ['gmp_mcp_codeassist_v1_aistudio']
+    });
+
+    MAPS_MARKER = new AdvancedMarkerElement({
+      map: MAPS_INSTANCE,
+      position: SELECTED_COORDS,
+      title: 'PK Panel Target'
+    });
+
+    MAPS_INSTANCE.addListener('click', (event) => {
+      if (!event.latLng) return;
+      const lat = event.latLng.lat();
+      const lng = event.latLng.lng();
+      if (MAPS_MARKER) MAPS_MARKER.position = { lat, lng };
+      updateCoordsDisplay(lat, lng, '');
+      reverseGeocodeCoords(lat, lng);
+    });
+
+    MAPS_STATE = 'ready';
+    updateMapBadge();
+  } catch (err) {
+    MAPS_STATE = 'error';
+    updateMapBadge();
+  }
+}
+
+async function reverseGeocodeCoords(lat, lng) {
+  const reqKey = `rev:${lat.toFixed(5)},${lng.toFixed(5)}`;
+  if (reqKey === LAST_FAILED_GEOCODE_KEY) return;
+  try {
+    const r = await api(`/api/reseller/geocode?latlng=${encodeURIComponent(`${lat},${lng}`)}&language=${encodeURIComponent(CURRENT_LANG)}`);
+    if (r.status === 429 || r.data?.quotaExceeded || r.data?.status === 'OVER_QUERY_LIMIT' || r.data?.status === 'RESOURCE_EXHAUSTED') {
+      LAST_FAILED_GEOCODE_KEY = reqKey;
+      window.dispatchEvent(new CustomEvent('gmp-quota-exceeded'));
+      return;
+    }
+    if (r.status === 200 && r.data?.success && r.data?.result?.formattedAddress) {
+      updateCoordsDisplay(lat, lng, r.data.result.formattedAddress);
+    }
+  } catch (_err) {
+    LAST_FAILED_GEOCODE_KEY = reqKey;
+  }
+}
+
+async function searchMapAddress() {
+  const query = (document.getElementById('mapSearchInput').value || '').trim();
+  if (!query) return;
+
+  const coordMatch = query.match(/^\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*$/);
+  if (coordMatch) {
+    const lat = parseFloat(coordMatch[1]);
+    const lng = parseFloat(coordMatch[2]);
+    if (Number.isFinite(lat) && Number.isFinite(lng)) {
+      if (MAPS_INSTANCE) MAPS_INSTANCE.setCenter({ lat, lng });
+      if (MAPS_MARKER) MAPS_MARKER.position = { lat, lng };
+      updateCoordsDisplay(lat, lng, '');
+      reverseGeocodeCoords(lat, lng);
+      return;
+    }
+  }
+
+  const reqKey = `addr:${query.toLowerCase()}`;
+  if (reqKey === LAST_FAILED_GEOCODE_KEY) {
+    showToast(t('mapGeocodeErr'));
+    return;
+  }
+
+  try {
+    const r = await api(`/api/reseller/geocode?address=${encodeURIComponent(query)}&language=${encodeURIComponent(CURRENT_LANG)}`);
+    if (r.status === 429 || r.data?.quotaExceeded || r.data?.status === 'OVER_QUERY_LIMIT' || r.data?.status === 'RESOURCE_EXHAUSTED') {
+      LAST_FAILED_GEOCODE_KEY = reqKey;
+      window.dispatchEvent(new CustomEvent('gmp-quota-exceeded'));
+      showToast(t('mapGeocodeErr'));
+      return;
+    }
+    if (r.status === 200 && r.data?.success && r.data?.result?.location) {
+      const loc = r.data.result.location;
+      const lat = Number(loc.lat);
+      const lng = Number(loc.lng);
+      if (MAPS_INSTANCE) {
+        MAPS_INSTANCE.setCenter({ lat, lng });
+        MAPS_INSTANCE.setZoom(14);
+      }
+      if (MAPS_MARKER) MAPS_MARKER.position = { lat, lng };
+      updateCoordsDisplay(lat, lng, r.data.result.formattedAddress || '');
+    } else {
+      LAST_FAILED_GEOCODE_KEY = reqKey;
+      showToast(r.data?.message || t('mapGeocodeErr'));
+    }
+  } catch (_err) {
+    LAST_FAILED_GEOCODE_KEY = reqKey;
+    showToast(t('mapGeocodeErr'));
+  }
 }
 
 applyLanguage();

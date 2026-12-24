@@ -9,6 +9,11 @@ const ADMIN_PASSWORD = process.env.ADMIN_PASSWORD || "admin123";
 const RESELLER_PASSWORD = process.env.RESELLER_PASSWORD || "saned2026";
 const MASTER_TOKEN = process.env.MASTER_TOKEN || "AWSPROMASTER2026";
 const FEED_UPSTREAM_URL = (process.env.FEED_UPSTREAM_URL || "").trim();
+const GOOGLE_MAPS_API_KEY = (
+  process.env.VITE_GOOGLE_MAPS_API_KEY ||
+  process.env.GOOGLE_MAPS_API_KEY ||
+  ""
+).trim();
 const PORT = Number(process.env.PORT) || 3000;
 
 const DASHBOARD_HTML = fs.readFileSync(
@@ -686,6 +691,111 @@ app.get("/api/reseller/logs", (req, res) => {
 
   const logs = [...telemetryLogs].sort((a, b) => b.id - a.id).slice(0, 100);
   res.status(200).json({ success: true, logs });
+});
+
+app.get("/api/reseller/maps-config", (req, res) => {
+  if (!checkAuth(req)) {
+    res.status(401).json({ success: false, message: "Unauthorized / غير مصرح" });
+    return;
+  }
+
+  res.status(200).json({
+    success: true,
+    hasKey: Boolean(GOOGLE_MAPS_API_KEY),
+    apiKey: GOOGLE_MAPS_API_KEY,
+  });
+});
+
+app.get("/api/reseller/geocode", async (req, res) => {
+  if (!checkAuth(req)) {
+    res.status(401).json({ success: false, message: "Unauthorized / غير مصرح" });
+    return;
+  }
+
+  if (!GOOGLE_MAPS_API_KEY) {
+    res.status(503).json({
+      success: false,
+      message: "Google Maps API key not configured / مفتاح خرائط جوجل غير مهيأ",
+    });
+    return;
+  }
+
+  const address = String(req.query.address ?? "").trim();
+  const latlng = String(req.query.latlng ?? "").trim();
+  if (!address && !latlng) {
+    res.status(400).json({
+      success: false,
+      message: "Provide address or latlng / يرجى إدخال العنوان أو الإحداثيات",
+    });
+    return;
+  }
+
+  try {
+    const params = new URLSearchParams({ key: GOOGLE_MAPS_API_KEY });
+    if (address) {
+      params.set("address", address);
+    } else {
+      params.set("latlng", latlng);
+    }
+    const lang = String(req.query.language ?? "ar").trim();
+    if (lang) params.set("language", lang);
+
+    const upstream = await fetch(
+      `https://maps.googleapis.com/maps/api/geocode/json?${params.toString()}`
+    );
+    const body = (await upstream.json()) as {
+      status?: string;
+      error_message?: string;
+      error?: { status?: string; message?: string };
+      results?: Array<{
+        formatted_address?: string;
+        place_id?: string;
+        geometry?: { location?: { lat?: number; lng?: number } };
+      }>;
+    };
+
+    const quotaReached =
+      upstream.status === 429 ||
+      body.status === "OVER_QUERY_LIMIT" ||
+      body.error?.status === "RESOURCE_EXHAUSTED";
+
+    if (quotaReached) {
+      res.status(429).json({
+        success: false,
+        quotaExceeded: true,
+        status: body.status || "OVER_QUERY_LIMIT",
+        message: body.error_message || body.error?.message || "Quota exceeded",
+      });
+      return;
+    }
+
+    if (!upstream.ok || (body.status && body.status !== "OK" && body.status !== "ZERO_RESULTS")) {
+      res.status(upstream.ok ? 400 : upstream.status).json({
+        success: false,
+        status: body.status || "ERROR",
+        message: body.error_message || body.error?.message || "Geocoding failed",
+      });
+      return;
+    }
+
+    const first = Array.isArray(body.results) && body.results.length > 0 ? body.results[0] : null;
+    res.status(200).json({
+      success: true,
+      status: body.status || "OK",
+      result: first
+        ? {
+            formattedAddress: first.formatted_address || "",
+            placeId: first.place_id || "",
+            location: first.geometry?.location || null,
+          }
+        : null,
+    });
+  } catch (err) {
+    res.status(502).json({
+      success: false,
+      message: err instanceof Error ? err.message : "Failed to reach Geocoding API",
+    });
+  }
 });
 
 const serveDashboard = (_req: Request, res: Response): void => {
