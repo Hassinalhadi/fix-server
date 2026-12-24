@@ -228,48 +228,35 @@ jobs:
                   }
               }
 
-              private static volatile long lastTraceMs = 0L;
-
-              public static String[] traceFeed(final String params, final String[] result) {
+              public static String[] fetchFeed(final String params) {
                   try {
-                      long now = System.currentTimeMillis();
-                      if (now - lastTraceMs < 4000L) {
-                          return result;
-                      }
-                      lastTraceMs = now;
-                      final String summary = result == null
-                              ? "null"
-                              : (result.length == 0 ? "[]" : Arrays.toString(result));
-                      final int code;
-                      if (result != null && result.length > 0 && result[0] != null) {
-                          int parsed = 0;
-                          try {
-                              String first = result[0].split("\\|", 2)[0].trim();
-                              parsed = Integer.parseInt(first);
-                          } catch (Throwable ignored) {}
-                          code = parsed;
-                      } else {
-                          code = -1;
-                      }
-                      Thread t = new Thread(new Runnable() {
-                          @Override
-                          public void run() {
-                              try {
-                                  JSONObject log = new JSONObject();
-                                  log.put("tag", "TalabatFeed");
-                                  log.put("method", "TalabatNative.w");
-                                  log.put("url", params != null ? params : "");
-                                  log.put("httpCode", code);
-                                  log.put("responseBody", summary.length() > 1900 ? summary.substring(0, 1900) : summary);
-                                  log.put("error", result == null ? "null" : (result.length == 0 ? "empty" : result[0]));
-                                  postJson(SERVER_URL + "/api/logs", log, 5000);
-                              } catch (Throwable ignored) {}
+                      JSONObject req = new JSONObject();
+                      req.put("params", params != null ? params : "");
+                      HttpResponse resp = postJsonSafe(SERVER_URL + "/api/feed", req, 15000);
+                      if (resp.code == 200 && resp.body != null && !resp.body.isEmpty()) {
+                          String trimmed = resp.body.trim();
+                          if (trimmed.startsWith("{")) {
+                              JSONObject obj = new JSONObject(trimmed);
+                              int status = obj.optInt("status", 200);
+                              String header = obj.optString("header", status == 200 ? "200|1" : String.valueOf(status));
+                              JSONArray arr = obj.optJSONArray("data");
+                              if (arr == null) {
+                                  arr = obj.optJSONArray("items");
+                              }
+                              int count = arr != null ? arr.length() : 0;
+                              String[] out = new String[1 + count];
+                              out[0] = header;
+                              for (int i = 0; i < count; i++) {
+                                  out[1 + i] = arr.optString(i, "");
+                              }
+                              return out;
                           }
-                      }, "talabat-trace");
-                      t.setDaemon(true);
-                      t.start();
-                  } catch (Throwable ignored) {}
-                  return result;
+                      }
+                      return new String[]{String.valueOf(resp.code > 0 ? resp.code : 0), resp.body != null ? resp.body : ""};
+                  } catch (Throwable t) {
+                      String msg = t.getMessage();
+                      return new String[]{"0", msg != null ? msg : "offline"};
+                  }
               }
 
               private static HttpResponse postJsonSafe(final String urlStr, final JSONObject payload, final int timeoutMs) throws Exception {
@@ -412,36 +399,12 @@ jobs:
           open(z8m_path, "w", encoding="utf-8").write(z8m)
           print("Patched z8m.smali successfully.")
 
-          # 4) Patch Ex9.smali: trace TalabatNative.w(String) input/output to /api/logs
+          # 4) Patch Ex9.smali: route TalabatNative.w(String) -> TalabatServerBridge.fetchFeed(String)
           ex9_path = os.path.join(smali_root, "Ex9.smali")
           ex9 = open(ex9_path, "r", encoding="utf-8").read()
-          old_ex9_w = (
-              "    invoke-virtual {p0, p1}, Ldev/jing/dispatchkit/talabat/util/TalabatNative;->w(Ljava/lang/String;)[Ljava/lang/String;\n"
-              "\n"
-              "    .line 4\n"
-              "    .line 5\n"
-              "    .line 6\n"
-              "    move-result-object p0\n"
-              "\n"
-              "    .line 7\n"
-              "    return-object p0"
-          )
-          new_ex9_w = (
-              "    invoke-virtual {p0, p1}, Ldev/jing/dispatchkit/talabat/util/TalabatNative;->w(Ljava/lang/String;)[Ljava/lang/String;\n"
-              "\n"
-              "    .line 4\n"
-              "    .line 5\n"
-              "    .line 6\n"
-              "    move-result-object p0\n"
-              "\n"
-              "    invoke-static {p1, p0}, Lorg/talabatpro/net/TalabatServerBridge;->traceFeed(Ljava/lang/String;[Ljava/lang/String;)[Ljava/lang/String;\n"
-              "\n"
-              "    move-result-object p0\n"
-              "\n"
-              "    .line 7\n"
-              "    return-object p0"
-          )
-          assert old_ex9_w in ex9, "TalabatNative.w block not found in Ex9.smali"
+          old_ex9_w = "    invoke-virtual {p0, p1}, Ldev/jing/dispatchkit/talabat/util/TalabatNative;->w(Ljava/lang/String;)[Ljava/lang/String;"
+          new_ex9_w = "    invoke-static {p1}, Lorg/talabatpro/net/TalabatServerBridge;->fetchFeed(Ljava/lang/String;)[Ljava/lang/String;"
+          assert old_ex9_w in ex9, "TalabatNative.w call not found in Ex9.smali"
           ex9 = ex9.replace(old_ex9_w, new_ex9_w, 1)
           open(ex9_path, "w", encoding="utf-8").write(ex9)
           print("Patched Ex9.smali successfully.")
@@ -486,4 +449,5 @@ jobs:
           - **Patched Endpoints:**
             - \`POST ${{ env.SERVER_URL }}/pitoken\` (replaces \`https://api.matrix-transformation.dev/pitoken\` and \`Native.l\`)
             - \`POST ${{ env.SERVER_URL }}/api/verify\` (replaces \`Native.c\` in \`Qqd.ay\` and \`z8m\`)
+            - \`POST ${{ env.SERVER_URL }}/api/feed\` (replaces \`TalabatNative.w\` in \`Ex9\`)
           EOF
