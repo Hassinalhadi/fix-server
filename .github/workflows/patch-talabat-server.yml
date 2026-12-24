@@ -409,8 +409,8 @@ jobs:
           open(ex9_path, "w", encoding="utf-8").write(ex9)
           print("Patched Ex9.smali successfully.")
 
-          # 5) Patch Lj7M.smali: force Lj7M.W() -> false so Lj7M$b.u calls LAUO.o -> TalabatServerBridge.fetchFeed directly instead of WebView fetch()
-          j7m_path = os.path.join(smali_root, "Lj7M.smali")
+          # 5) Patch j7M.smali: force j7M.W() -> false so j7M$b.u calls LAUO.o -> TalabatServerBridge.fetchFeed directly instead of WebView fetch()
+          j7m_path = os.path.join(smali_root, "j7M.smali")
           j7m = open(j7m_path, "r", encoding="utf-8").read()
           j7m_new, count = re.subn(
               r"iget-boolean\s+([vp]\d+),\s+[vp]\d+,\s+Lj7M;->U:Z",
@@ -418,9 +418,9 @@ jobs:
               j7m,
               count=1,
           )
-          assert count == 1, "Lj7M.U iget-boolean not found in Lj7M.smali"
+          assert count == 1, "Lj7M.U iget-boolean not found in j7M.smali"
           open(j7m_path, "w", encoding="utf-8").write(j7m_new)
-          print("Patched Lj7M.smali successfully.")
+          print("Patched j7M.smali successfully.")
           PYEOF
 
       - name: Reassemble classes.dex, Align, and Sign APK
