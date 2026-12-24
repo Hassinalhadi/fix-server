@@ -1,0 +1,83 @@
+name: Build Lightweight License App APK
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'android-license-app/**'
+      - '.github/workflows/build-license-app.yml'
+
+jobs:
+  build-license-apk:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Compile, Package, Align, and Sign License App APK
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KS_PASS: ${{ secrets.ANDROID_KEYSTORE_PASS }}
+          KS_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASS: ${{ secrets.ANDROID_KEY_PASS }}
+        run: |
+          ANDROID_JAR=$(ls -d "$ANDROID_HOME"/platforms/android-* | sort -V | tail -n 1)/android.jar
+          BUILD_TOOLS=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -n 1)
+
+          mkdir -p build-lic/gen build-lic/classes build-lic/dex
+
+          "$BUILD_TOOLS/aapt2" link \
+            -I "$ANDROID_JAR" \
+            --manifest android-license-app/AndroidManifest.xml \
+            --java build-lic/gen \
+            -o build-lic/unaligned-res.apk \
+            --auto-add-overlay
+
+          javac -source 11 -target 11 -cp "$ANDROID_JAR" -d build-lic/classes \
+            $(find android-license-app/src build-lic/gen -name '*.java')
+
+          "$BUILD_TOOLS/d8" --min-api 24 --lib "$ANDROID_JAR" --output build-lic/dex \
+            $(find build-lic/classes -name '*.class')
+
+          cp build-lic/unaligned-res.apk build-lic/unsigned.apk
+          (cd build-lic/dex && zip -0 -u ../unsigned.apk classes.dex)
+
+          "$BUILD_TOOLS/zipalign" -f -p 4 build-lic/unsigned.apk build-lic/aligned.apk
+
+          if [ -n "$KEYSTORE_B64" ]; then
+            echo "$KEYSTORE_B64" | base64 -d > build-lic/signing.keystore
+            KS_FILE="build-lic/signing.keystore"
+            KS_PASS="${KS_PASS:-android}"
+            KS_ALIAS="${KS_ALIAS:-androiddebugkey}"
+            KEY_PASS="${KEY_PASS:-$KS_PASS}"
+          else
+            keytool -genkey -v -keystore build-lic/debug.keystore \
+              -storepass android -alias androiddebugkey -keypass android \
+              -keyalg RSA -keysize 2048 -validity 10000 \
+              -dname "CN=PKLicenseApp,O=PKPanel,C=IQ"
+            KS_FILE="build-lic/debug.keystore"
+            KS_PASS="android"
+            KS_ALIAS="androiddebugkey"
+            KEY_PASS="android"
+          fi
+
+          "$BUILD_TOOLS/apksigner" sign \
+            --ks "$KS_FILE" \
+            --ks-pass "pass:$KS_PASS" \
+            --ks-key-alias "$KS_ALIAS" \
+            --key-pass "pass:$KEY_PASS" \
+            --out build-lic/PKLicenseApp.apk \
+            build-lic/aligned.apk
+
+      - name: Upload PKLicenseApp APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: pk-license-app-apk
+          path: build-lic/PKLicenseApp.apk

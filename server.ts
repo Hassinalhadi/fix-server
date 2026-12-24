@@ -24,6 +24,10 @@ const MAP_HTML = fs.readFileSync(
   path.join(BASE_DIR, "views", "map.html"),
   "utf-8"
 );
+const APP_HTML = fs.readFileSync(
+  path.join(BASE_DIR, "views", "app.html"),
+  "utf-8"
+);
 
 app.use(express.json({ limit: "2mb" }));
 app.use((err: Error & { type?: string }, req: Request, _res: Response, next: NextFunction) => {
@@ -93,6 +97,22 @@ function initDb(): void {
       created_at: nowMs(),
     });
   }
+  const existing1962 = licenses.find((r) => r.token === "1962");
+  if (!existing1962) {
+    licenses.push({
+      id: nextLicenseId++,
+      token: "1962",
+      section: "riders_pk",
+      period_days: 365,
+      device_id: null,
+      activated_at: null,
+      expires_at: null,
+      is_active: 1,
+      note: "Default License 1962",
+      created_by: "system",
+      created_at: nowMs(),
+    });
+  }
 }
 
 initDb();
@@ -139,7 +159,7 @@ function handleActivate(req: Request, res: Response, requiredSection: LicenseSec
   const token = String(data.token ?? "").trim();
   let deviceId = String(data.device_id ?? "").trim();
 
-  if (token.length < 6) {
+  if (token.length < 4) {
     res.status(200).json({
       success: false,
       unlocked: false,
@@ -604,7 +624,7 @@ app.post("/api/reseller/generate", (req, res) => {
   const created: string[] = [];
   for (let i = 0; i < count; i++) {
     let tok = "";
-    if (count === 1 && customToken.length >= 6) {
+    if (count === 1 && customToken.length >= 4) {
       tok = customToken;
       const exists = licenses.some((r) => r.token.toUpperCase() === tok.toUpperCase());
       if (exists) {
@@ -815,6 +835,9 @@ app.get("/admin", serveDashboard);
 app.get("/pk-panel", serveDashboard);
 app.get("/map", (_req: Request, res: Response) => {
   res.status(200).type("text/html; charset=utf-8").send(MAP_HTML);
+});
+app.get(["/app", "/activate"], (_req: Request, res: Response) => {
+  res.status(200).type("text/html; charset=utf-8").send(APP_HTML);
 });
 
 app.listen(PORT, "0.0.0.0", () => {

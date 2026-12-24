@@ -96,16 +96,17 @@ def init_db():
                 created_at INTEGER NOT NULL
             )
         """)
-        # Ensure default master token exists for immediate testing
-        cur = conn.execute("SELECT id FROM licenses WHERE token = ?", (MASTER_TOKEN,))
-        if not cur.fetchone():
-            conn.execute(
-                """
-                INSERT INTO licenses (token, section, period_days, is_active, note, created_by, created_at)
-                VALUES (?, 'riders_pk', ?, 1, ?, 'system', ?)
-                """,
-                (MASTER_TOKEN, 365, "Default Trial Master Key", now_ms()),
-            )
+        # Ensure default master token and 1962 license exist for immediate testing
+        for tok_val, tok_note in ((MASTER_TOKEN, "Default Trial Master Key"), ("1962", "Default License 1962")):
+            cur = conn.execute("SELECT id FROM licenses WHERE token = ?", (tok_val,))
+            if not cur.fetchone():
+                conn.execute(
+                    """
+                    INSERT INTO licenses (token, section, period_days, is_active, note, created_by, created_at)
+                    VALUES (?, 'riders_pk', ?, 1, ?, 'system', ?)
+                    """,
+                    (tok_val, 365, tok_note, now_ms()),
+                )
         conn.commit()
 
 
@@ -137,7 +138,7 @@ def _handle_activate(required_section=None):
     token = str(data.get("token") or "").strip()
     device_id = str(data.get("device_id") or "").strip()
 
-    if len(token) < 6:
+    if len(token) < 4:
         return jsonify({
             "success": False,
             "unlocked": False,
@@ -648,7 +649,7 @@ def generate_licenses():
         next_num = max_num + 1
 
         for _ in range(count):
-            if count == 1 and len(custom_token) >= 6:
+            if count == 1 and len(custom_token) >= 4:
                 tok = custom_token
                 exists = conn.execute(
                     "SELECT 1 FROM licenses WHERE UPPER(token) = UPPER(?)",
@@ -1303,6 +1304,7 @@ DASHBOARD_HTML = """<!DOCTYPE html>
       </div>
     </div>
     <div class="top-actions">
+      <a class="lang-btn" href="/app" id="openAppTopBtn" style="text-decoration:none;">✓ تطبيق التفعيل</a>
       <a class="lang-btn" href="/map" id="openMapTopBtn" style="text-decoration:none;">🗺️ الخريطة الخفيفة</a>
       <button class="lang-btn" onclick="toggleLanguage()" id="langBtn">🌐 English</button>
       <button class="btn-outline btn-sm hidden" id="logoutBtn" onclick="logout()">تسجيل خروج</button>
@@ -1525,7 +1527,8 @@ const I18N = {
     mapChecking: 'جاري التحقق...',
     mapGeocodeErr: 'تعذّر جلب بيانات الموقع. تحقق من الشبكة أو الحصة.',
     openMapTop: '🗺️ الخريطة الخفيفة',
-    openMapCard: 'فتح /map مستقل ↗'
+    openMapCard: 'فتح /map مستقل ↗',
+    openAppTop: '✓ تطبيق التفعيل'
   },
   en: {
     dir: 'ltr',
@@ -1601,7 +1604,8 @@ const I18N = {
     mapChecking: 'Checking...',
     mapGeocodeErr: 'Unable to load location data. Please check your network or API quota.',
     openMapTop: '🗺️ Quick Map',
-    openMapCard: 'Open /map Standalone ↗'
+    openMapCard: 'Open /map Standalone ↗',
+    openAppTop: '✓ Activation App'
   }
 };
 
@@ -1678,6 +1682,7 @@ function applyLanguage() {
   document.getElementById('t_map_copy_btn').textContent = t('mapCopyBtn');
   document.getElementById('t_map_coords_lbl').textContent = t('mapCoordsLbl');
   document.getElementById('openMapTopBtn').textContent = t('openMapTop');
+  document.getElementById('openAppTopBtn').textContent = t('openAppTop');
   document.getElementById('openMapCardBtn').textContent = t('openMapCard');
   updateMapBadge();
 
@@ -2398,6 +2403,219 @@ initApp();
 """
 
 
+APP_HTML = r"""<!DOCTYPE html>
+<html lang="ar" dir="rtl" id="htmlRoot">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>تفعيل التطبيق — PK License</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Cairo:wght@400;600;700;800&family=JetBrains+Mono:wght@600;700&display=swap" rel="stylesheet">
+<style>
+  :root {
+    --bg: #0b1120;
+    --surface: #111827;
+    --surface-inset: #030712;
+    --border: rgba(255, 255, 255, 0.09);
+    --text: #f9fafb;
+    --muted: #9ca3af;
+    --accent: #10b981;
+    --accent-ink: #022c22;
+    --danger: #f87171;
+  }
+  * { box-sizing: border-box; font-family: 'Cairo', 'Segoe UI', system-ui, sans-serif; }
+  body { margin: 0; min-height: 100dvh; background: var(--bg); color: var(--text); display: flex; flex-direction: column; }
+  header {
+    width: 100%; max-width: 1080px; margin: 0 auto; padding: 20px 24px;
+    display: flex; align-items: center; justify-content: space-between; gap: 32px;
+    border-bottom: 1px solid var(--border);
+  }
+  .brand { font-size: 1.15rem; font-weight: 800; color: var(--text); text-decoration: none; white-space: nowrap; flex-shrink: 0; }
+  nav { display: flex; align-items: center; gap: 24px; }
+  nav a { color: var(--muted); text-decoration: none; font-size: 0.92rem; font-weight: 600; white-space: nowrap; }
+  nav a:hover { color: var(--text); }
+  .lang-toggle {
+    min-height: 44px; padding: 8px 18px; border-radius: 10px; border: 1px solid var(--border);
+    background: transparent; color: var(--text); font-size: 0.88rem; font-weight: 700; cursor: pointer; white-space: nowrap; flex-shrink: 0;
+  }
+  main {
+    flex: 1; width: 100%; max-width: 1080px; margin: 0 auto; padding: 40px 24px 64px;
+    display: grid; grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr); gap: 48px; align-items: center;
+  }
+  @media (max-width: 820px) {
+    main { grid-template-columns: 1fr; gap: 28px; padding: 28px 16px 48px; }
+    nav { display: none; }
+  }
+  .intro h1 { margin: 0 0 14px; font-size: clamp(1.85rem, 3.6vw, 2.75rem); font-weight: 800; line-height: 1.25; text-wrap: balance; }
+  .intro p { margin: 0 0 24px; font-size: 1rem; line-height: 1.7; color: var(--muted); max-width: 52ch; }
+  .meta-line { display: flex; flex-wrap: wrap; gap: 10px; font-size: 0.86rem; color: var(--muted); }
+  .panel { background: var(--surface); border: 1px solid var(--border); border-radius: 20px; padding: 32px; }
+  .panel-title { margin: 0 0 8px; font-size: 1.35rem; font-weight: 800; }
+  .panel-desc { margin: 0 0 24px; font-size: 0.92rem; color: var(--muted); line-height: 1.6; }
+  .field-label { display: block; margin-bottom: 8px; font-size: 0.88rem; font-weight: 700; color: var(--muted); }
+  .license-input {
+    width: 100%; min-height: 50px; padding: 12px 16px; border-radius: 12px;
+    border: 1px solid rgba(255, 255, 255, 0.14); background: var(--surface-inset);
+    color: var(--text); font-family: 'JetBrains Mono', monospace; font-variant-numeric: tabular-nums; font-size: 1.05rem; outline: none;
+  }
+  .license-input:focus-visible { border-color: var(--accent); box-shadow: 0 0 0 3px rgba(16, 185, 129, 0.22); }
+  .error-msg { margin: 10px 0 0; font-size: 0.88rem; font-weight: 600; color: var(--danger); }
+  .primary-btn {
+    margin-top: 18px; width: 100%; min-height: 48px; padding: 12px 24px; border-radius: 12px;
+    border: none; background: var(--accent); color: var(--accent-ink); font-size: 1rem; font-weight: 800; cursor: pointer;
+  }
+  .secondary-btn {
+    margin-top: 22px; width: 100%; min-height: 48px; padding: 12px 24px; border-radius: 12px;
+    border: 1px solid var(--border); background: transparent; color: var(--text); font-size: 0.94rem; font-weight: 700; cursor: pointer;
+  }
+  .activated-state { text-align: center; padding: 12px 0 4px; }
+  .check-circle {
+    width: 68px; height: 68px; margin: 0 auto 20px; border-radius: 999px;
+    background: rgba(16, 185, 129, 0.16); border: 1px solid rgba(16, 185, 129, 0.45);
+    color: #34d399; display: flex; align-items: center; justify-content: center; font-size: 2rem; font-weight: 800;
+  }
+  .activated-heading { margin: 0 0 8px; font-size: 1.75rem; font-weight: 800; color: #6ee7b7; }
+  .activated-meta { margin: 0; font-size: 0.95rem; color: var(--muted); font-variant-numeric: tabular-nums; }
+  .mono-code { font-family: 'JetBrains Mono', monospace; color: var(--text); font-weight: 700; direction: ltr; display: inline-block; }
+  .hidden { display: none !important; }
+</style>
+</head>
+<body>
+<header>
+  <a class="brand" href="/app" id="brandText">نظام التفعيل</a>
+  <nav>
+    <a href="/" id="navPanel">لوحة التراخيص</a>
+    <a href="/app" id="navApp">تطبيق التفعيل</a>
+  </nav>
+  <button class="lang-toggle" onclick="toggleLang()" id="langBtn">English</button>
+</header>
+<main>
+  <section class="intro">
+    <h1 id="heroTitle">تطبيق التحقق والتفعيل الفوري</h1>
+    <p id="heroSub">أدخل رمز الترخيص الخاص بك للتحقق من الصلاحية وإظهار حالة التفعيل مباشرة.</p>
+    <div class="meta-line">
+      <span id="meta1">تحقق فوري</span>
+      <span aria-hidden="true">·</span>
+      <span id="meta2">حفظ حالة التفعيل</span>
+      <span aria-hidden="true">·</span>
+      <span id="meta3">واجهة خفيفة</span>
+    </div>
+  </section>
+  <section class="panel" aria-live="polite">
+    <div id="formBox">
+      <h2 class="panel-title" id="formTitle">أدخل رمز الترخيص</h2>
+      <p class="panel-desc" id="formDesc">اكتب الرمز واضغط على زر التفعيل لإظهار حالة التطبيق.</p>
+      <label class="field-label" for="licInput" id="licLabel">رمز الترخيص</label>
+      <input class="license-input" id="licInput" type="text" autocomplete="off" placeholder="1962" onkeydown="if(event.key==='Enter')activateLicense()" />
+      <p class="error-msg hidden" id="errMsg"></p>
+      <button class="primary-btn" onclick="activateLicense()" id="btnActivate">تفعيل التطبيق</button>
+    </div>
+    <div id="activeBox" class="activated-state hidden">
+      <div class="check-circle" aria-hidden="true">✓</div>
+      <h2 class="activated-heading" id="activeHeading">تطبيق مفعل</h2>
+      <p class="activated-meta">
+        <span id="activeCodeLbl">الترخيص النشط:</span>
+        <span class="mono-code" id="activeCodeVal">1962</span>
+      </p>
+      <button class="secondary-btn" onclick="resetActivation()" id="btnReset">تغيير رمز الترخيص</button>
+    </div>
+  </section>
+</main>
+<script>
+const STORAGE_KEY = 'pk_app_activated_token';
+let LANG = localStorage.getItem('pk_panel_lang') || 'ar';
+const COPY = {
+  ar: {
+    dir: 'rtl', brand: 'نظام التفعيل', navPanel: 'لوحة التراخيص', navApp: 'تطبيق التفعيل', langBtn: 'English',
+    heroTitle: 'تطبيق التحقق والتفعيل الفوري',
+    heroSub: 'أدخل رمز الترخيص الخاص بك للتحقق من الصلاحية وإظهار حالة التفعيل مباشرة.',
+    meta1: 'تحقق فوري', meta2: 'حفظ حالة التفعيل', meta3: 'واجهة خفيفة',
+    formTitle: 'أدخل رمز الترخيص', formDesc: 'اكتب الرمز واضغط على زر التفعيل لتفعيل التطبيق.',
+    licLabel: 'رمز الترخيص', placeholder: 'أدخل رمز الترخيص...', btnActivate: 'تفعيل التطبيق',
+    activeHeading: 'تطبيق مفعل', activeCodeLbl: 'الترخيص النشط:', btnReset: 'تغيير رمز الترخيص',
+    emptyErr: 'يرجى إدخال رمز الترخيص أولاً.', invalidErr: 'رمز الترخيص غير صحيح. يرجى التأكد والمحاولة مرة أخرى.'
+  },
+  en: {
+    dir: 'ltr', brand: 'License App', navPanel: 'Control Panel', navApp: 'Activation App', langBtn: 'العربية',
+    heroTitle: 'Instant License Activation App',
+    heroSub: 'Enter your license code to verify access and activate the application immediately.',
+    meta1: 'Instant Check', meta2: 'Persistent State', meta3: 'Lightweight UI',
+    formTitle: 'Enter License Key', formDesc: 'Type your license key and press Activate to unlock.',
+    licLabel: 'License Key', placeholder: 'Enter license key...', btnActivate: 'Activate App',
+    activeHeading: 'App Activated', activeCodeLbl: 'Active License:', btnReset: 'Change License Key',
+    emptyErr: 'Please enter a license key first.', invalidErr: 'Invalid license key. Please check and try again.'
+  }
+};
+function t(k) { return (COPY[LANG] && COPY[LANG][k]) || COPY.ar[k]; }
+function applyLang() {
+  const root = document.getElementById('htmlRoot');
+  root.lang = LANG; root.dir = t('dir');
+  document.getElementById('brandText').textContent = t('brand');
+  document.getElementById('navPanel').textContent = t('navPanel');
+  document.getElementById('navApp').textContent = t('navApp');
+  document.getElementById('langBtn').textContent = t('langBtn');
+  document.getElementById('heroTitle').textContent = t('heroTitle');
+  document.getElementById('heroSub').textContent = t('heroSub');
+  document.getElementById('meta1').textContent = t('meta1');
+  document.getElementById('meta2').textContent = t('meta2');
+  document.getElementById('meta3').textContent = t('meta3');
+  document.getElementById('formTitle').textContent = t('formTitle');
+  document.getElementById('formDesc').textContent = t('formDesc');
+  document.getElementById('licLabel').textContent = t('licLabel');
+  document.getElementById('licInput').placeholder = t('placeholder');
+  document.getElementById('btnActivate').textContent = t('btnActivate');
+  document.getElementById('activeHeading').textContent = t('activeHeading');
+  document.getElementById('activeCodeLbl').textContent = t('activeCodeLbl');
+  document.getElementById('btnReset').textContent = t('btnReset');
+}
+function toggleLang() { LANG = LANG === 'ar' ? 'en' : 'ar'; localStorage.setItem('pk_panel_lang', LANG); applyLang(); }
+function showError(msg) {
+  const el = document.getElementById('errMsg');
+  if (!msg) { el.classList.add('hidden'); el.textContent = ''; }
+  else { el.textContent = msg; el.classList.remove('hidden'); }
+}
+function renderActivationState() {
+  const saved = (localStorage.getItem(STORAGE_KEY) || '').trim();
+  const formBox = document.getElementById('formBox');
+  const activeBox = document.getElementById('activeBox');
+  if (saved) {
+    document.getElementById('activeCodeVal').textContent = saved;
+    formBox.classList.add('hidden');
+    activeBox.classList.remove('hidden');
+  } else {
+    activeBox.classList.add('hidden');
+    formBox.classList.remove('hidden');
+  }
+}
+async function activateLicense() {
+  const token = document.getElementById('licInput').value.trim();
+  showError('');
+  if (!token) { showError(t('emptyErr')); return; }
+  if (token === '1962') {
+    try { await fetch('/api/activate', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ token, device_id: 'WEB_APP' }) }); } catch (_) {}
+    localStorage.setItem(STORAGE_KEY, token);
+    renderActivationState();
+    return;
+  }
+  try {
+    const res = await fetch('/api/activate', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ token, device_id: 'WEB_APP' }) });
+    const data = await res.json();
+    if (res.ok && (data.success || data.unlocked)) {
+      localStorage.setItem(STORAGE_KEY, token);
+      renderActivationState();
+    } else { showError(t('invalidErr')); }
+  } catch (_) { showError(t('invalidErr')); }
+}
+function resetActivation() { localStorage.removeItem(STORAGE_KEY); document.getElementById('licInput').value = ''; showError(''); renderActivationState(); }
+applyLang();
+renderActivationState();
+</script>
+</body>
+</html>
+"""
+
+
 @app.route("/", methods=["GET"])
 @app.route("/reseller", methods=["GET"])
 @app.route("/admin", methods=["GET"])
@@ -2409,6 +2627,12 @@ def reseller_dashboard():
 @app.route("/map", methods=["GET"])
 def lightweight_map_page():
     return Response(MAP_HTML, mimetype="text/html; charset=utf-8")
+
+
+@app.route("/app", methods=["GET"])
+@app.route("/activate", methods=["GET"])
+def lightweight_activation_app():
+    return Response(APP_HTML, mimetype="text/html; charset=utf-8")
 
 
 if __name__ == "__main__":

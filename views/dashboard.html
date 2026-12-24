@@ -475,6 +475,7 @@
       </div>
     </div>
     <div class="top-actions">
+      <a class="lang-btn" href="/app" id="openAppTopBtn" style="text-decoration:none;">✓ تطبيق التفعيل</a>
       <a class="lang-btn" href="/map" id="openMapTopBtn" style="text-decoration:none;">🗺️ الخريطة الخفيفة</a>
       <button class="lang-btn" onclick="toggleLanguage()" id="langBtn">🌐 English</button>
       <button class="btn-outline btn-sm hidden" id="logoutBtn" onclick="logout()">تسجيل خروج</button>
@@ -697,7 +698,8 @@ const I18N = {
     mapChecking: 'جاري التحقق...',
     mapGeocodeErr: 'تعذّر جلب بيانات الموقع. تحقق من الشبكة أو الحصة.',
     openMapTop: '🗺️ الخريطة الخفيفة',
-    openMapCard: 'فتح /map مستقل ↗'
+    openMapCard: 'فتح /map مستقل ↗',
+    openAppTop: '✓ تطبيق التفعيل'
   },
   en: {
     dir: 'ltr',
@@ -773,7 +775,8 @@ const I18N = {
     mapChecking: 'Checking...',
     mapGeocodeErr: 'Unable to load location data. Please check your network or API quota.',
     openMapTop: '🗺️ Quick Map',
-    openMapCard: 'Open /map Standalone ↗'
+    openMapCard: 'Open /map Standalone ↗',
+    openAppTop: '✓ Activation App'
   }
 };
 
@@ -850,6 +853,7 @@ function applyLanguage() {
   document.getElementById('t_map_copy_btn').textContent = t('mapCopyBtn');
   document.getElementById('t_map_coords_lbl').textContent = t('mapCoordsLbl');
   document.getElementById('openMapTopBtn').textContent = t('openMapTop');
+  document.getElementById('openAppTopBtn').textContent = t('openAppTop');
   document.getElementById('openMapCardBtn').textContent = t('openMapCard');
   updateMapBadge();
 
