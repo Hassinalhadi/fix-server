@@ -15,6 +15,7 @@ public class LicenseHook implements IXposedHookLoadPackage {
     private static final String DEFAULT_CODE = "1962";
 
     private volatile XSharedPreferences prefs;
+    private volatile boolean nativeHooked = false;
 
     private boolean isTokenAllowed(Object tokenObj) {
         if (tokenObj == null) {
@@ -33,53 +34,68 @@ public class LicenseHook implements IXposedHookLoadPackage {
             if ("0".equals(enabled)) {
                 return false;
             }
-            if (DEFAULT_CODE.equals(token)) {
-                return true;
+            String allowedRaw = prefs.getString("allowed_codes", DEFAULT_CODE);
+            if (allowedRaw == null || allowedRaw.trim().isEmpty()) {
+                return DEFAULT_CODE.equals(token);
+            }
+            String[] parts = allowedRaw.split("[,\\s]+");
+            for (String p : parts) {
+                if (p != null && token.equalsIgnoreCase(p.trim())) {
+                    return true;
+                }
             }
             String saved = prefs.getString("saved_token", "");
-            return saved != null && !saved.trim().isEmpty() && saved.trim().equals(token);
+            return saved != null && !saved.trim().isEmpty() && token.equalsIgnoreCase(saved.trim());
         } catch (Throwable ignored) {
             return DEFAULT_CODE.equals(token);
         }
     }
 
-    private void hookTargetClasses(ClassLoader classLoader) {
-        if (classLoader == null) {
+    private void hookNativeClass(Class<?> nativeClass) {
+        if (nativeClass == null || nativeHooked) {
             return;
         }
-        Class<?> nativeClass = XposedHelpers.findClassIfExists(
-                "dev.jing.dispatchkit.util.Native", classLoader);
-        if (nativeClass != null) {
-            XposedBridge.hookAllMethods(nativeClass, "c", new XC_MethodHook() {
-                @Override
-                protected void beforeHookedMethod(MethodHookParam param) {
-                    if (param.args != null && param.args.length >= 3 && isTokenAllowed(param.args[2])) {
-                        param.setResult(0);
-                    }
+        nativeHooked = true;
+        XposedBridge.hookAllMethods(nativeClass, "c", new XC_MethodHook() {
+            @Override
+            protected void beforeHookedMethod(MethodHookParam param) {
+                if (param.args != null && param.args.length >= 3 && isTokenAllowed(param.args[2])) {
+                    param.setResult(0);
                 }
-            });
+            }
+        });
 
-            XposedBridge.hookAllMethods(nativeClass, "l", new XC_MethodHook() {
-                @Override
-                protected void beforeHookedMethod(MethodHookParam param) {
-                    if (param.args != null && param.args.length >= 2 && isTokenAllowed(param.args[1])) {
-                        param.setResult(new String[]{"200", "", "", "", "", ""});
-                    }
+        XposedBridge.hookAllMethods(nativeClass, "l", new XC_MethodHook() {
+            @Override
+            protected void beforeHookedMethod(MethodHookParam param) {
+                if (param.args != null && param.args.length >= 2 && isTokenAllowed(param.args[1])) {
+                    param.setResult(new String[]{"200", "", "", "", "", ""});
                 }
-            });
-        }
+            }
+        });
 
-        Class<?> qqdClass = XposedHelpers.findClassIfExists("Qqd", classLoader);
-        if (qqdClass != null) {
-            XposedBridge.hookAllMethods(qqdClass, "ay", new XC_MethodHook() {
-                @Override
-                protected void beforeHookedMethod(MethodHookParam param) {
-                    if (param.args != null && param.args.length >= 2 && isTokenAllowed(param.args[1])) {
-                        param.setResult(0);
-                    }
+        XposedBridge.hookAllMethods(nativeClass, "W", new XC_MethodHook() {
+            @Override
+            protected void beforeHookedMethod(MethodHookParam param) {
+                if (param.args != null && param.args.length >= 1 && isTokenAllowed(param.args[0])) {
+                    param.setResult(true);
                 }
-            });
+            }
+        });
+    }
+
+    private void hookQqdClass(Class<?> qqdClass) {
+        if (qqdClass == null) {
+            return;
         }
+        XposedBridge.hookAllMethods(qqdClass, "ay", new XC_MethodHook() {
+            @Override
+            protected void beforeHookedMethod(MethodHookParam param) {
+                if (param.args != null && param.args.length >= 2 && isTokenAllowed(param.args[1])) {
+                    param.setResult(0);
+                }
+            }
+        });
     }
 
     @Override
@@ -88,7 +104,41 @@ public class LicenseHook implements IXposedHookLoadPackage {
                 && !TARGET_RIDER.equals(lpparam.packageName)) {
             return;
         }
-        hookTargetClasses(lpparam.classLoader);
-        XposedBridge.log("PKLicenseApp hook active for " + lpparam.packageName);
+
+        Class<?> nativeClass = XposedHelpers.findClassIfExists(
+                "dev.jing.dispatchkit.util.Native", lpparam.classLoader);
+        if (nativeClass != null) {
+            hookNativeClass(nativeClass);
+        }
+
+        Class<?> qqdClass = XposedHelpers.findClassIfExists("Qqd", lpparam.classLoader);
+        if (qqdClass != null) {
+            hookQqdClass(qqdClass);
+        }
+
+        if (TARGET_RIDER.equals(lpparam.packageName) && !nativeHooked) {
+            XposedBridge.hookAllMethods(ClassLoader.class, "loadClass", new XC_MethodHook() {
+                @Override
+                protected void afterHookedMethod(MethodHookParam param) {
+                    if (nativeHooked || param.args == null || param.args.length == 0) {
+                        return;
+                    }
+                    Object arg0 = param.args[0];
+                    if ("dev.jing.dispatchkit.util.Native".equals(arg0)) {
+                        Object res = param.getResult();
+                        if (res instanceof Class<?>) {
+                            hookNativeClass((Class<?>) res);
+                        }
+                    } else if ("Qqd".equals(arg0)) {
+                        Object res = param.getResult();
+                        if (res instanceof Class<?>) {
+                            hookQqdClass((Class<?>) res);
+                        }
+                    }
+                }
+            });
+        }
+
+        XposedBridge.log("PKLicenseApp bridge active in " + lpparam.packageName);
     }
 }

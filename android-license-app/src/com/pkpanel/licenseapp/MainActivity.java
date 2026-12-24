@@ -14,22 +14,20 @@ import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
+import android.widget.Toast;
 
 public class MainActivity extends Activity {
     private static final String PREFS_NAME = "pk_license_app";
-    private static final String KEY_ACTIVATED = "is_activated";
-    private static final String KEY_TOKEN = "saved_token";
+    private static final String KEY_ALLOWED_CODES = "allowed_codes";
     private static final String KEY_BRIDGE_ENABLED = "bridge_enabled";
-    private static final String VALID_CODE = "1962";
+    private static final String DEFAULT_CODES = "1962";
 
     private SharedPreferences prefs;
     private boolean isWorldReadable;
-    private LinearLayout activationView;
-    private LinearLayout activatedView;
-    private EditText licenseInput;
-    private TextView errorText;
-    private TextView activatedCodeText;
     private TextView xposedStatusText;
+    private TextView controllerStateText;
+    private EditText codesInput;
+    private Button toggleBridgeBtn;
 
     @SuppressWarnings("deprecation")
     private SharedPreferences openSharedPrefs() {
@@ -43,20 +41,43 @@ public class MainActivity extends Activity {
         }
     }
 
+    private void ensureDefaults() {
+        if (!prefs.contains(KEY_BRIDGE_ENABLED) || !prefs.contains(KEY_ALLOWED_CODES)) {
+            prefs.edit()
+                    .putString(KEY_BRIDGE_ENABLED, prefs.getString(KEY_BRIDGE_ENABLED, "1"))
+                    .putString(KEY_ALLOWED_CODES, prefs.getString(KEY_ALLOWED_CODES, DEFAULT_CODES))
+                    .commit();
+        }
+    }
+
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         prefs = openSharedPrefs();
+        ensureDefaults();
 
         ScrollView scroll = new ScrollView(this);
         scroll.setBackgroundColor(Color.parseColor("#0b1120"));
         scroll.setFillViewport(true);
 
-        LinearLayout container = new LinearLayout(this);
-        container.setOrientation(LinearLayout.VERTICAL);
-        container.setGravity(Gravity.CENTER_VERTICAL);
-        container.setPadding(52, 72, 52, 72);
-        scroll.addView(container);
+        LinearLayout root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setPadding(48, 72, 48, 64);
+        scroll.addView(root);
+
+        TextView headerTitle = new TextView(this);
+        headerTitle.setText("PK License Manager");
+        headerTitle.setTextColor(Color.parseColor("#f9fafb"));
+        headerTitle.setTextSize(24);
+        headerTitle.setTypeface(null, Typeface.BOLD);
+        root.addView(headerTitle);
+
+        TextView headerSub = new TextView(this);
+        headerSub.setText("المسؤول المستقل لتفعيل TalabatAssistant عبر LSPosed بدون تعديل ملفه الأصلي.");
+        headerSub.setTextColor(Color.parseColor("#9ca3af"));
+        headerSub.setTextSize(13);
+        headerSub.setPadding(0, 10, 0, 28);
+        root.addView(headerSub);
 
         xposedStatusText = new TextView(this);
         xposedStatusText.setTextSize(13);
@@ -67,162 +88,109 @@ public class MainActivity extends Activity {
             statusBg.setColor(Color.parseColor("#064e3b"));
             statusBg.setStroke(2, Color.parseColor("#10b981"));
             xposedStatusText.setTextColor(Color.parseColor("#6ee7b7"));
-            xposedStatusText.setText("ربط LSPosed مفعّل ✓\nمربوط مع TalabatAssistant — اكتب 1962 هنا ثم في بوابة الترخيص.");
+            xposedStatusText.setText("ربط LSPosed مفعّل ✓\nمربوط مع TalabatAssistant — اذهب إلى بوابة الترخيص داخل TalabatAssistant واكتب 1962 وسيفتح مباشرة.");
         } else {
             statusBg.setColor(Color.parseColor("#451a03"));
             statusBg.setStroke(2, Color.parseColor("#f59e0b"));
             xposedStatusText.setTextColor(Color.parseColor("#fcd34d"));
-            xposedStatusText.setText("الوحدة غير مفعّلة في LSPosed بعد.\nفعّل PK License App في LSPosed وحدد TalabatAssistant ثم أعد الفتح.");
+            xposedStatusText.setText("الوحدة غير مفعّلة في LSPosed بعد.\n1) فعّل PK License App داخل LSPosed\n2) حدد TalabatAssistant وتطبيق طلبات في النطاق\n3) أعد فتح هذا التطبيق ثم افتح TalabatAssistant.");
         }
         xposedStatusText.setBackground(statusBg);
         LinearLayout.LayoutParams statusLp = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        statusLp.bottomMargin = 28;
+        statusLp.bottomMargin = 26;
         xposedStatusText.setLayoutParams(statusLp);
-        container.addView(xposedStatusText);
+        root.addView(xposedStatusText);
 
         LinearLayout card = new LinearLayout(this);
         card.setOrientation(LinearLayout.VERTICAL);
-        card.setPadding(48, 52, 48, 52);
+        card.setPadding(42, 44, 42, 44);
         GradientDrawable cardBg = new GradientDrawable();
         cardBg.setColor(Color.parseColor("#111827"));
-        cardBg.setCornerRadius(36);
+        cardBg.setCornerRadius(32);
         cardBg.setStroke(2, Color.parseColor("#1f2937"));
         card.setBackground(cardBg);
-        container.addView(card);
+        root.addView(card);
 
-        activationView = new LinearLayout(this);
-        activationView.setOrientation(LinearLayout.VERTICAL);
+        controllerStateText = new TextView(this);
+        controllerStateText.setTextSize(16);
+        controllerStateText.setTypeface(null, Typeface.BOLD);
+        controllerStateText.setPadding(0, 0, 0, 20);
+        card.addView(controllerStateText);
 
-        TextView title = new TextView(this);
-        title.setText("PK License App");
-        title.setTextColor(Color.parseColor("#f9fafb"));
-        title.setTextSize(24);
-        title.setTypeface(null, Typeface.BOLD);
-        activationView.addView(title);
+        TextView codesLabel = new TextView(this);
+        codesLabel.setText("أكواد التفعيل المعتمدة في بوابة ترخيص TalabatAssistant (مفصولة بفاصلة):");
+        codesLabel.setTextColor(Color.parseColor("#cbd5e1"));
+        codesLabel.setTextSize(13);
+        codesLabel.setPadding(0, 8, 0, 12);
+        card.addView(codesLabel);
 
-        TextView subtitle = new TextView(this);
-        subtitle.setText("أدخل رمز الترخيص 1962 لتفعيل التطبيق والربط مع TalabatAssistant.");
-        subtitle.setTextColor(Color.parseColor("#9ca3af"));
-        subtitle.setTextSize(14);
-        subtitle.setPadding(0, 12, 0, 32);
-        activationView.addView(subtitle);
-
-        licenseInput = new EditText(this);
-        licenseInput.setHint("أدخل رمز الترخيص (1962)");
-        licenseInput.setTextColor(Color.parseColor("#f9fafb"));
-        licenseInput.setHintTextColor(Color.parseColor("#6b7280"));
-        licenseInput.setTextSize(16);
-        licenseInput.setSingleLine(true);
-        licenseInput.setPadding(32, 28, 32, 28);
+        codesInput = new EditText(this);
+        codesInput.setHint("1962");
+        codesInput.setText(prefs.getString(KEY_ALLOWED_CODES, DEFAULT_CODES));
+        codesInput.setTextColor(Color.parseColor("#f9fafb"));
+        codesInput.setHintTextColor(Color.parseColor("#6b7280"));
+        codesInput.setTextSize(16);
+        codesInput.setSingleLine(true);
+        codesInput.setPadding(30, 26, 30, 26);
         GradientDrawable inputBg = new GradientDrawable();
         inputBg.setColor(Color.parseColor("#030712"));
-        inputBg.setCornerRadius(22);
+        inputBg.setCornerRadius(20);
         inputBg.setStroke(2, Color.parseColor("#374151"));
-        licenseInput.setBackground(inputBg);
+        codesInput.setBackground(inputBg);
         LinearLayout.LayoutParams inputLp = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        inputLp.bottomMargin = 20;
-        licenseInput.setLayoutParams(inputLp);
-        activationView.addView(licenseInput);
+        inputLp.bottomMargin = 22;
+        codesInput.setLayoutParams(inputLp);
+        card.addView(codesInput);
 
-        errorText = new TextView(this);
-        errorText.setTextColor(Color.parseColor("#f87171"));
-        errorText.setTextSize(13);
-        errorText.setVisibility(View.GONE);
-        errorText.setPadding(4, 0, 4, 20);
-        activationView.addView(errorText);
-
-        Button activateBtn = buildButton("تفعيل", "#10b981", "#022c22");
-        activateBtn.setOnClickListener(new View.OnClickListener() {
+        Button saveBtn = buildButton("حفظ الأكواد المعتمدة", "#10b981", "#022c22");
+        saveBtn.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
-                String code = licenseInput.getText().toString().trim();
-                if (VALID_CODE.equals(code)) {
-                    prefs = openSharedPrefs();
-                    prefs.edit()
-                            .putBoolean(KEY_ACTIVATED, true)
-                            .putString(KEY_TOKEN, code)
-                            .putString(KEY_BRIDGE_ENABLED, "1")
-                            .commit();
-                    errorText.setVisibility(View.GONE);
-                    renderState();
-                } else {
-                    errorText.setText("رمز الترخيص غير صحيح. أدخل 1962.");
-                    errorText.setVisibility(View.VISIBLE);
+                String raw = codesInput.getText().toString().trim();
+                if (raw.isEmpty()) {
+                    raw = DEFAULT_CODES;
+                    codesInput.setText(raw);
                 }
+                prefs = openSharedPrefs();
+                prefs.edit()
+                        .putString(KEY_ALLOWED_CODES, raw)
+                        .putString(KEY_BRIDGE_ENABLED, "1")
+                        .commit();
+                renderState();
+                Toast.makeText(MainActivity.this, "تم حفظ الأكواد ✓ يعمل الآن داخل TalabatAssistant.", Toast.LENGTH_LONG).show();
             }
         });
-        activationView.addView(activateBtn);
-        card.addView(activationView);
+        card.addView(saveBtn);
 
-        activatedView = new LinearLayout(this);
-        activatedView.setOrientation(LinearLayout.VERTICAL);
-        activatedView.setGravity(Gravity.CENTER_HORIZONTAL);
-
-        TextView checkIcon = new TextView(this);
-        checkIcon.setText("✓");
-        checkIcon.setTextColor(Color.parseColor("#10b981"));
-        checkIcon.setTextSize(42);
-        checkIcon.setTypeface(null, Typeface.BOLD);
-        checkIcon.setGravity(Gravity.CENTER);
-        LinearLayout.LayoutParams iconLp = new LinearLayout.LayoutParams(160, 160);
-        iconLp.bottomMargin = 28;
-        checkIcon.setLayoutParams(iconLp);
-        GradientDrawable iconBg = new GradientDrawable();
-        iconBg.setColor(Color.parseColor("#064e3b"));
-        iconBg.setCornerRadius(80);
-        iconBg.setStroke(2, Color.parseColor("#10b981"));
-        checkIcon.setBackground(iconBg);
-        activatedView.addView(checkIcon);
-
-        TextView activeTitle = new TextView(this);
-        activeTitle.setText("تطبيق مفعل");
-        activeTitle.setTextColor(Color.parseColor("#6ee7b7"));
-        activeTitle.setTextSize(26);
-        activeTitle.setTypeface(null, Typeface.BOLD);
-        activeTitle.setGravity(Gravity.CENTER);
-        activatedView.addView(activeTitle);
-
-        activatedCodeText = new TextView(this);
-        activatedCodeText.setTextColor(Color.parseColor("#cbd5e1"));
-        activatedCodeText.setTextSize(14);
-        activatedCodeText.setGravity(Gravity.CENTER);
-        activatedCodeText.setPadding(0, 16, 0, 40);
-        activatedView.addView(activatedCodeText);
-
-        Button resetBtn = buildButton("تغيير / إيقاف الترخيص", "#1f2937", "#e5e7eb");
-        resetBtn.setOnClickListener(new View.OnClickListener() {
+        toggleBridgeBtn = buildButton("", "#1f2937", "#e5e7eb");
+        toggleBridgeBtn.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
                 prefs = openSharedPrefs();
-                prefs.edit()
-                        .putBoolean(KEY_ACTIVATED, false)
-                        .putString(KEY_TOKEN, "")
-                        .putString(KEY_BRIDGE_ENABLED, "0")
-                        .commit();
-                licenseInput.setText("");
-                errorText.setVisibility(View.GONE);
+                boolean currentlyOn = !"0".equals(prefs.getString(KEY_BRIDGE_ENABLED, "1"));
+                prefs.edit().putString(KEY_BRIDGE_ENABLED, currentlyOn ? "0" : "1").commit();
                 renderState();
             }
         });
-        activatedView.addView(resetBtn);
-        card.addView(activatedView);
+        card.addView(toggleBridgeBtn);
 
         setContentView(scroll);
         renderState();
     }
 
     private void renderState() {
-        boolean isActivated = prefs.getBoolean(KEY_ACTIVATED, false);
-        String savedToken = prefs.getString(KEY_TOKEN, "");
-        if (isActivated && VALID_CODE.equals(savedToken)) {
-            activationView.setVisibility(View.GONE);
-            activatedView.setVisibility(View.VISIBLE);
-            activatedCodeText.setText("الترخيص النشط: " + savedToken + "\nافتح TalabatAssistant واكتب 1962 في بوابة الترخيص.");
+        boolean isOn = !"0".equals(prefs.getString(KEY_BRIDGE_ENABLED, "1"));
+        String codes = prefs.getString(KEY_ALLOWED_CODES, DEFAULT_CODES);
+        if (isOn) {
+            controllerStateText.setText("الحالة: المسؤول مفعّل ✓ (الأكواد النشطة: " + codes + ")");
+            controllerStateText.setTextColor(Color.parseColor("#6ee7b7"));
+            toggleBridgeBtn.setText("إيقاف التحقق مؤقتاً");
         } else {
-            activationView.setVisibility(View.VISIBLE);
-            activatedView.setVisibility(View.GONE);
+            controllerStateText.setText("الحالة: متوقف مؤقتاً");
+            controllerStateText.setTextColor(Color.parseColor("#fca5a5"));
+            toggleBridgeBtn.setText("إعادة تشغيل المسؤول");
         }
     }
 
@@ -230,16 +198,17 @@ public class MainActivity extends Activity {
         Button btn = new Button(this);
         btn.setText(label);
         btn.setTextColor(Color.parseColor(textHex));
-        btn.setTextSize(16);
+        btn.setTextSize(15);
         btn.setTypeface(null, Typeface.BOLD);
         btn.setGravity(Gravity.CENTER);
-        btn.setPadding(32, 30, 32, 30);
+        btn.setPadding(28, 28, 28, 28);
         GradientDrawable bg = new GradientDrawable();
         bg.setColor(Color.parseColor(bgHex));
-        bg.setCornerRadius(22);
+        bg.setCornerRadius(20);
         btn.setBackground(bg);
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        lp.bottomMargin = 14;
         btn.setLayoutParams(lp);
         return btn;
     }
