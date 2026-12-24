@@ -475,6 +475,7 @@
       </div>
     </div>
     <div class="top-actions">
+      <a class="lang-btn" href="/map" id="openMapTopBtn" style="text-decoration:none;">🗺️ الخريطة الخفيفة</a>
       <button class="lang-btn" onclick="toggleLanguage()" id="langBtn">🌐 English</button>
       <button class="btn-outline btn-sm hidden" id="logoutBtn" onclick="logout()">تسجيل خروج</button>
     </div>
@@ -589,7 +590,10 @@
     <div class="card" id="mapsCard">
       <div class="card-header">
         <h2 class="card-title" id="t_map_title">خريطة المواقع والاختبار (Google Maps)</h2>
-        <span class="badge b-new" id="mapStatusBadge">جاري التحقق...</span>
+        <div class="row" style="gap:8px;">
+          <a class="btn-outline btn-sm" href="/map" id="openMapCardBtn" style="text-decoration:none;">فتح /map مستقل ↗</a>
+          <span class="badge b-new" id="mapStatusBadge">جاري التحقق...</span>
+        </div>
       </div>
       <div class="sub" id="t_map_sub">اختبر إحداثيات التوصيل أو ابحث عن منطقة لعرضها على الخريطة ونسخ الإحداثيات</div>
       <div class="row" style="margin-bottom: 12px;">
@@ -691,7 +695,9 @@ const I18N = {
     mapNoKey: 'مفتاح الخرائط غير مضاف',
     mapError: 'تعذّر تحميل الخريطة',
     mapChecking: 'جاري التحقق...',
-    mapGeocodeErr: 'تعذّر جلب بيانات الموقع. تحقق من الشبكة أو الحصة.'
+    mapGeocodeErr: 'تعذّر جلب بيانات الموقع. تحقق من الشبكة أو الحصة.',
+    openMapTop: '🗺️ الخريطة الخفيفة',
+    openMapCard: 'فتح /map مستقل ↗'
   },
   en: {
     dir: 'ltr',
@@ -765,7 +771,9 @@ const I18N = {
     mapNoKey: 'Maps API Key Missing',
     mapError: 'Failed to load map',
     mapChecking: 'Checking...',
-    mapGeocodeErr: 'Unable to load location data. Please check your network or API quota.'
+    mapGeocodeErr: 'Unable to load location data. Please check your network or API quota.',
+    openMapTop: '🗺️ Quick Map',
+    openMapCard: 'Open /map Standalone ↗'
   }
 };
 
@@ -841,6 +849,8 @@ function applyLanguage() {
   document.getElementById('t_map_search_btn').textContent = t('mapSearchBtn');
   document.getElementById('t_map_copy_btn').textContent = t('mapCopyBtn');
   document.getElementById('t_map_coords_lbl').textContent = t('mapCoordsLbl');
+  document.getElementById('openMapTopBtn').textContent = t('openMapTop');
+  document.getElementById('openMapCardBtn').textContent = t('openMapCard');
   updateMapBadge();
 
   updateSectionUI();

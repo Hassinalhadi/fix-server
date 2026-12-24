@@ -1,0 +1,124 @@
+name: Build PK Maps Fix Companion APK
+
+on:
+  workflow_dispatch:
+    inputs:
+      maps_api_key:
+        description: 'Optional default Google Maps API Key (can also be entered in the app UI)'
+        required: false
+        default: ''
+        type: string
+      server_url:
+        description: 'Optional default PK Panel URL'
+        required: false
+        default: 'https://hassinalhadi.pythonanywhere.com'
+        type: string
+  push:
+    paths:
+      - 'android-maps-companion/**'
+      - '.github/workflows/build-maps-companion.yml'
+
+jobs:
+  build-companion:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Prepare BuildConfig
+        env:
+          INPUT_MAPS_KEY: ${{ github.event.inputs.maps_api_key }}
+          SECRET_MAPS_KEY: ${{ secrets.GOOGLE_MAPS_API_KEY || secrets.VITE_GOOGLE_MAPS_API_KEY }}
+          INPUT_SERVER_URL: ${{ github.event.inputs.server_url }}
+        run: |
+          MAPS_KEY="${INPUT_MAPS_KEY:-$SECRET_MAPS_KEY}"
+          SERVER_URL="${INPUT_SERVER_URL:-https://hassinalhadi.pythonanywhere.com}"
+          if [ -n "$MAPS_KEY" ]; then
+            echo "::add-mask::$MAPS_KEY"
+          fi
+          python3 - << 'PYEOF'
+          import json, os
+          p = "android-maps-companion/src/com/pkpanel/mapsfix/BuildConfig.java"
+          s = open(p, "r", encoding="utf-8").read()
+          maps_key = os.environ.get("INPUT_MAPS_KEY") or os.environ.get("SECRET_MAPS_KEY") or ""
+          server_url = os.environ.get("INPUT_SERVER_URL") or "https://hassinalhadi.pythonanywhere.com"
+          s = s.replace('DEFAULT_MAPS_KEY = ""', f'DEFAULT_MAPS_KEY = {json.dumps(maps_key.strip())}')
+          s = s.replace('DEFAULT_SERVER_URL = "https://hassinalhadi.pythonanywhere.com"', f'DEFAULT_SERVER_URL = {json.dumps(server_url.strip())}')
+          open(p, "w", encoding="utf-8").write(s)
+          PYEOF
+
+      - name: Compile, Package, Align, and Sign Companion APK
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KS_PASS: ${{ secrets.ANDROID_KEYSTORE_PASS }}
+          KS_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASS: ${{ secrets.ANDROID_KEY_PASS }}
+        run: |
+          ANDROID_JAR=$(ls -d "$ANDROID_HOME"/platforms/android-* | sort -V | tail -n 1)/android.jar
+          BUILD_TOOLS=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -n 1)
+
+          mkdir -p build/compiled_res build/gen build/stub-classes build/app-classes build/dex
+
+          "$BUILD_TOOLS/aapt2" compile --dir android-maps-companion/res -o build/compiled_res
+          "$BUILD_TOOLS/aapt2" link \
+            -I "$ANDROID_JAR" \
+            --manifest android-maps-companion/AndroidManifest.xml \
+            -A android-maps-companion/assets \
+            --java build/gen \
+            -o build/unaligned-res.apk \
+            --auto-add-overlay \
+            build/compiled_res/*.flat
+
+          javac -source 11 -target 11 -d build/stub-classes \
+            $(find android-maps-companion/xposed-stubs -name '*.java')
+
+          javac -source 11 -target 11 -cp "$ANDROID_JAR:build/stub-classes" -d build/app-classes \
+            $(find android-maps-companion/src build/gen -name '*.java')
+
+          "$BUILD_TOOLS/d8" --min-api 26 --lib "$ANDROID_JAR" --output build/dex \
+            $(find build/app-classes -name '*.class')
+
+          cp build/unaligned-res.apk build/unsigned.apk
+          (cd build/dex && zip -0 -u ../unsigned.apk classes.dex)
+
+          "$BUILD_TOOLS/zipalign" -f -p 4 build/unsigned.apk build/aligned.apk
+
+          if [ -n "$KEYSTORE_B64" ]; then
+            echo "$KEYSTORE_B64" | base64 -d > build/signing.keystore
+            KS_FILE="build/signing.keystore"
+            KS_PASS="${KS_PASS:-android}"
+            KS_ALIAS="${KS_ALIAS:-androiddebugkey}"
+            KEY_PASS="${KEY_PASS:-$KS_PASS}"
+          else
+            keytool -genkey -v -keystore build/debug.keystore \
+              -storepass android -alias androiddebugkey -keypass android \
+              -keyalg RSA -keysize 2048 -validity 10000 \
+              -dname "CN=PKMapsFix,O=PKPanel,C=IQ"
+            KS_FILE="build/debug.keystore"
+            KS_PASS="android"
+            KS_ALIAS="androiddebugkey"
+            KEY_PASS="android"
+          fi
+
+          "$BUILD_TOOLS/apksigner" sign \
+            --ks "$KS_FILE" \
+            --ks-pass "pass:$KS_PASS" \
+            --ks-key-alias "$KS_ALIAS" \
+            --key-pass "pass:$KEY_PASS" \
+            --out build/PKMapsFix.apk \
+            build/aligned.apk
+
+          unzip -l build/PKMapsFix.apk | grep -q "assets/xposed_init"
+
+      - name: Upload PKMapsFix Companion APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: pk-maps-fix-companion-apk
+          path: build/PKMapsFix.apk

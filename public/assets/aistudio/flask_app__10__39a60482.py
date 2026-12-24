@@ -1279,6 +1279,7 @@ DASHBOARD_HTML = """<!DOCTYPE html>
       </div>
     </div>
     <div class="top-actions">
+      <a class="lang-btn" href="/map" id="openMapTopBtn" style="text-decoration:none;">🗺️ الخريطة الخفيفة</a>
       <button class="lang-btn" onclick="toggleLanguage()" id="langBtn">🌐 English</button>
       <button class="btn-outline btn-sm hidden" id="logoutBtn" onclick="logout()">تسجيل خروج</button>
     </div>
@@ -1393,7 +1394,10 @@ DASHBOARD_HTML = """<!DOCTYPE html>
     <div class="card" id="mapsCard">
       <div class="card-header">
         <h2 class="card-title" id="t_map_title">خريطة المواقع والاختبار (Google Maps)</h2>
-        <span class="badge b-new" id="mapStatusBadge">جاري التحقق...</span>
+        <div class="row" style="gap:8px;">
+          <a class="btn-outline btn-sm" href="/map" id="openMapCardBtn" style="text-decoration:none;">فتح /map مستقل ↗</a>
+          <span class="badge b-new" id="mapStatusBadge">جاري التحقق...</span>
+        </div>
       </div>
       <div class="sub" id="t_map_sub">اختبر إحداثيات التوصيل أو ابحث عن منطقة لعرضها على الخريطة ونسخ الإحداثيات</div>
       <div class="row" style="margin-bottom: 12px;">
@@ -1495,7 +1499,9 @@ const I18N = {
     mapNoKey: 'مفتاح الخرائط غير مضاف',
     mapError: 'تعذّر تحميل الخريطة',
     mapChecking: 'جاري التحقق...',
-    mapGeocodeErr: 'تعذّر جلب بيانات الموقع. تحقق من الشبكة أو الحصة.'
+    mapGeocodeErr: 'تعذّر جلب بيانات الموقع. تحقق من الشبكة أو الحصة.',
+    openMapTop: '🗺️ الخريطة الخفيفة',
+    openMapCard: 'فتح /map مستقل ↗'
   },
   en: {
     dir: 'ltr',
@@ -1569,7 +1575,9 @@ const I18N = {
     mapNoKey: 'Maps API Key Missing',
     mapError: 'Failed to load map',
     mapChecking: 'Checking...',
-    mapGeocodeErr: 'Unable to load location data. Please check your network or API quota.'
+    mapGeocodeErr: 'Unable to load location data. Please check your network or API quota.',
+    openMapTop: '🗺️ Quick Map',
+    openMapCard: 'Open /map Standalone ↗'
   }
 };
 
@@ -1645,6 +1653,8 @@ function applyLanguage() {
   document.getElementById('t_map_search_btn').textContent = t('mapSearchBtn');
   document.getElementById('t_map_copy_btn').textContent = t('mapCopyBtn');
   document.getElementById('t_map_coords_lbl').textContent = t('mapCoordsLbl');
+  document.getElementById('openMapTopBtn').textContent = t('openMapTop');
+  document.getElementById('openMapCardBtn').textContent = t('openMapCard');
   updateMapBadge();
 
   updateSectionUI();
@@ -2023,12 +2033,358 @@ if (AUTH_KEY) {
 """
 
 
+MAP_HTML = r"""<!DOCTYPE html>
+<html lang="ar" dir="rtl" id="htmlRoot">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+<title>PK Maps — Lightweight Location Helper</title>
+<style>
+  :root {
+    --bg: #060b16;
+    --panel: rgba(15, 23, 42, 0.92);
+    --inner: rgba(9, 14, 28, 0.88);
+    --border: rgba(148, 163, 184, 0.2);
+    --primary: #10b981;
+    --primary-2: #06b6d4;
+    --text: #f8fafc;
+    --muted: #94a3b8;
+  }
+  * { box-sizing: border-box; font-family: 'Segoe UI', system-ui, -apple-system, Tahoma, sans-serif; }
+  html, body { margin: 0; padding: 0; height: 100%; background: var(--bg); color: var(--text); }
+  .app-shell { display: flex; flex-direction: column; height: 100dvh; width: 100%; }
+  .gmp-quota-banner {
+    background: #fffbeb; border-bottom: 1px solid #fde68a; color: #78350f;
+    padding: 8px 14px; font-size: 0.82rem; text-align: center; z-index: 50;
+  }
+  .gmp-quota-banner a { color: #451a03; font-weight: 700; text-decoration: underline; }
+  .toolbar {
+    display: flex; flex-wrap: wrap; gap: 8px; align-items: center;
+    padding: 10px 12px; background: var(--panel); border-bottom: 1px solid var(--border); z-index: 20;
+  }
+  .brand-chip { font-weight: 800; font-size: 0.95rem; color: #6ee7b7; padding-inline-end: 6px; white-space: nowrap; }
+  input {
+    flex: 1; min-width: 170px; padding: 9px 12px; border-radius: 10px;
+    border: 1px solid var(--border); background: var(--inner); color: var(--text); font-size: 0.9rem; outline: none;
+  }
+  input:focus { border-color: var(--primary); }
+  button, a.btn-link {
+    padding: 9px 13px; border-radius: 10px; border: none;
+    background: linear-gradient(135deg, var(--primary), var(--primary-2));
+    color: #022c22; font-weight: 800; font-size: 0.84rem; cursor: pointer; text-decoration: none; white-space: nowrap;
+  }
+  .btn-outline { background: rgba(30, 41, 59, 0.85); color: var(--text); border: 1px solid var(--border); }
+  #mapCanvas { flex: 1; width: 100%; min-height: 280px; background: #0b1222; }
+  .footer-bar {
+    display: flex; flex-wrap: wrap; gap: 10px; align-items: center; justify-content: space-between;
+    padding: 10px 14px; background: var(--panel); border-top: 1px solid var(--border); font-size: 0.84rem;
+  }
+  .mono {
+    font-family: 'JetBrains Mono', 'Courier New', monospace; direction: ltr; display: inline-block;
+    color: #38bdf8; font-weight: 700; background: rgba(56, 189, 248, 0.12);
+    padding: 4px 9px; border-radius: 8px; cursor: pointer;
+  }
+  .login-overlay {
+    position: fixed; inset: 0; background: rgba(6, 11, 22, 0.94);
+    display: flex; align-items: center; justify-content: center; padding: 16px; z-index: 100;
+  }
+  .login-box {
+    width: 100%; max-width: 400px; background: var(--panel); border: 1px solid var(--border);
+    border-radius: 16px; padding: 20px; display: flex; flex-direction: column; gap: 12px;
+  }
+  .hidden { display: none !important; }
+  #toast {
+    position: fixed; bottom: 64px; left: 50%; transform: translateX(-50%);
+    background: linear-gradient(135deg, var(--primary), var(--primary-2)); color: #022c22;
+    font-weight: 800; padding: 8px 18px; border-radius: 99px; font-size: 0.85rem;
+    opacity: 0; pointer-events: none; transition: opacity 0.2s ease; z-index: 200;
+  }
+  #toast.show { opacity: 1; }
+</style>
+</head>
+<body>
+<div class="app-shell">
+  <div id="gmpQuotaBanner" class="gmp-quota-banner hidden" role="alert">
+    <span>
+      Google Maps Platform quota reached. If you are the app owner, visit
+      <a href="https://developers.google.com/maps/ai/ai-studio?utm_campaign=gmp_mcp_codeassist_v1_aistudio#quota_exceeded_errors" target="_blank" rel="noopener noreferrer">maps developer site</a>
+      for instructions to update your account.
+    </span>
+  </div>
+
+  <div class="toolbar">
+    <span class="brand-chip">PK Maps</span>
+    <input type="text" id="searchBox" placeholder="ابحث عن منطقة أو الصق إحداثيات (29.3759,47.9774)..." onkeydown="if(event.key==='Enter')searchPlace()" />
+    <button onclick="searchPlace()" id="btnSearch">بحث</button>
+    <button class="btn-outline" onclick="locateMe()" id="btnLocate">موقعي</button>
+    <button class="btn-outline" onclick="toggleLang()" id="btnLang">EN</button>
+    <a class="btn-link btn-outline" href="/" id="btnBack">لوحة التحكم</a>
+  </div>
+
+  <div id="mapCanvas"></div>
+
+  <div class="footer-bar">
+    <div>
+      <span id="lblCoords">الإحداثيات:</span>
+      <span class="mono" id="coordsOut" onclick="copyCoords()">29.375900, 47.977400</span>
+      <span id="addrOut" style="color:var(--muted);margin-inline-start:8px;"></span>
+    </div>
+    <button onclick="copyCoords()" id="btnCopy">نسخ الإحداثيات</button>
+  </div>
+</div>
+
+<div class="login-overlay hidden" id="loginOverlay">
+  <div class="login-box">
+    <strong style="font-size:1.05rem;" id="lblLogin">تسجيل الدخول لفتح الخريطة</strong>
+    <input type="password" id="passInput" placeholder="كلمة المرور..." onkeydown="if(event.key==='Enter')doLogin()" />
+    <button onclick="doLogin()" id="btnLogin">دخول</button>
+  </div>
+</div>
+
+<div id="toast"></div>
+
+<script>
+let AUTH_KEY = localStorage.getItem('pk_panel_key') || localStorage.getItem('aws_pro_key') || '';
+let LANG = localStorage.getItem('pk_panel_lang') || 'ar';
+let MAP = null;
+let MARKER = null;
+let COORDS = { lat: 29.3759, lng: 47.9774 };
+let FAILED_KEY = '';
+
+const TXT = {
+  ar: {
+    dir: 'rtl', langBtn: 'EN', searchPh: 'ابحث عن منطقة أو الصق إحداثيات (29.3759,47.9774)...',
+    search: 'بحث', locate: 'موقعي', back: 'لوحة التحكم', coords: 'الإحداثيات:',
+    copy: 'نسخ الإحداثيات', copied: 'تم النسخ: ', login: 'تسجيل الدخول لفتح الخريطة',
+    passPh: 'كلمة المرور...', loginBtn: 'دخول', wrongPass: 'كلمة المرور غير صحيحة',
+    geoErr: 'تعذّر جلب الموقع. تحقق من الشبكة أو الحصة.', noKey: 'مفتاح الخرائط غير مهيأ'
+  },
+  en: {
+    dir: 'ltr', langBtn: 'AR', searchPh: 'Search address or paste lat,lng (29.3759,47.9774)...',
+    search: 'Search', locate: 'My Location', back: 'Dashboard', coords: 'Coords:',
+    copy: 'Copy Coords', copied: 'Copied: ', login: 'Sign in to open Map',
+    passPh: 'Password...', loginBtn: 'Sign In', wrongPass: 'Invalid password',
+    geoErr: 'Unable to load location data. Check network or quota.', noKey: 'Maps API key missing'
+  }
+};
+
+function t(k) { return (TXT[LANG] && TXT[LANG][k]) || TXT.ar[k]; }
+
+function applyLang() {
+  const root = document.getElementById('htmlRoot');
+  root.lang = LANG;
+  root.dir = t('dir');
+  document.getElementById('searchBox').placeholder = t('searchPh');
+  document.getElementById('btnSearch').textContent = t('search');
+  document.getElementById('btnLocate').textContent = t('locate');
+  document.getElementById('btnLang').textContent = t('langBtn');
+  document.getElementById('btnBack').textContent = t('back');
+  document.getElementById('lblCoords').textContent = t('coords');
+  document.getElementById('btnCopy').textContent = t('copy');
+  document.getElementById('lblLogin').textContent = t('login');
+  document.getElementById('passInput').placeholder = t('passPh');
+  document.getElementById('btnLogin').textContent = t('loginBtn');
+}
+
+function toggleLang() {
+  LANG = LANG === 'ar' ? 'en' : 'ar';
+  localStorage.setItem('pk_panel_lang', LANG);
+  applyLang();
+}
+
+function toast(msg) {
+  const el = document.getElementById('toast');
+  el.textContent = msg;
+  el.classList.add('show');
+  clearTimeout(window._t);
+  window._t = setTimeout(() => el.classList.remove('show'), 2200);
+}
+
+window.addEventListener('gmp-quota-exceeded', () => {
+  document.getElementById('gmpQuotaBanner').classList.remove('hidden');
+});
+
+window.gm_authFailure = () => window.dispatchEvent(new CustomEvent('gmp-quota-exceeded'));
+
+(function () {
+  const orig = console.error;
+  console.error = (...args) => {
+    orig.apply(console, args);
+    const s = args.map((a) => String(a)).join(' ');
+    if (s.includes('OverQuotaMapError') || s.includes('QuotaExceededError')) {
+      window.dispatchEvent(new CustomEvent('gmp-quota-exceeded'));
+    }
+  };
+})();
+
+async function apiGet(path) {
+  const res = await fetch(path, { headers: { 'X-Admin-Key': AUTH_KEY } });
+  return { status: res.status, data: await res.json() };
+}
+
+function loadMapsSdk(key) {
+  return new Promise((resolve) => {
+    ((g) => {
+      var h, a, k, p = 'The Google Maps JavaScript API', c = 'google', l = 'importLibrary', q = '__ib__', m = document, b = window;
+      b = b[c] || (b[c] = {});
+      var d = b.maps || (b.maps = {}), r = new Set(), e = new URLSearchParams(), u = () => h || (h = new Promise(async (f, n) => {
+        await (a = m.createElement('script'));
+        e.set('libraries', [...r] + '');
+        for (k in g) e.set(k.replace(/[A-Z]/g, (ch) => '_' + ch[0].toLowerCase()), g[k]);
+        e.set('callback', c + '.maps.' + q);
+        a.src = 'https://maps.' + c + 'apis.com/maps/api/js?' + e;
+        d[q] = f;
+        a.onerror = () => { h = n(new Error(p + ' could not load.')); };
+        m.head.append(a);
+      }));
+      d[l] ? resolve() : d[l] = (f, ...n) => r.add(f) && u().then(() => d[l](f, ...n));
+    })({ key, v: 'weekly', language: LANG, region: 'KW' });
+    resolve();
+  });
+}
+
+function setPosition(lat, lng, addr) {
+  COORDS = { lat: Number(lat), lng: Number(lng) };
+  document.getElementById('coordsOut').textContent = `${COORDS.lat.toFixed(6)}, ${COORDS.lng.toFixed(6)}`;
+  if (typeof addr === 'string') document.getElementById('addrOut').textContent = addr;
+  if (MAP) MAP.setCenter(COORDS);
+  if (MARKER) MARKER.position = COORDS;
+}
+
+function copyCoords() {
+  const txt = `${COORDS.lat.toFixed(6)},${COORDS.lng.toFixed(6)}`;
+  navigator.clipboard.writeText(txt);
+  toast(t('copied') + txt);
+}
+
+async function reverseGeocode(lat, lng) {
+  const k = `rev:${lat.toFixed(5)},${lng.toFixed(5)}`;
+  if (k === FAILED_KEY) return;
+  try {
+    const r = await apiGet(`/api/reseller/geocode?latlng=${encodeURIComponent(`${lat},${lng}`)}&language=${encodeURIComponent(LANG)}`);
+    if (r.status === 429 || r.data?.quotaExceeded) {
+      FAILED_KEY = k;
+      window.dispatchEvent(new CustomEvent('gmp-quota-exceeded'));
+      return;
+    }
+    if (r.status === 200 && r.data?.result?.formattedAddress) {
+      document.getElementById('addrOut').textContent = r.data.result.formattedAddress;
+    }
+  } catch (_) {
+    FAILED_KEY = k;
+  }
+}
+
+async function searchPlace() {
+  const q = (document.getElementById('searchBox').value || '').trim();
+  if (!q) return;
+  const m = q.match(/^\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*$/);
+  if (m) {
+    const lat = parseFloat(m[1]), lng = parseFloat(m[2]);
+    if (Number.isFinite(lat) && Number.isFinite(lng)) {
+      setPosition(lat, lng, '');
+      reverseGeocode(lat, lng);
+      return;
+    }
+  }
+  const k = `addr:${q.toLowerCase()}`;
+  if (k === FAILED_KEY) { toast(t('geoErr')); return; }
+  try {
+    const r = await apiGet(`/api/reseller/geocode?address=${encodeURIComponent(q)}&language=${encodeURIComponent(LANG)}`);
+    if (r.status === 429 || r.data?.quotaExceeded) {
+      FAILED_KEY = k;
+      window.dispatchEvent(new CustomEvent('gmp-quota-exceeded'));
+      toast(t('geoErr'));
+      return;
+    }
+    if (r.status === 200 && r.data?.result?.location) {
+      const loc = r.data.result.location;
+      if (MAP) MAP.setZoom(14);
+      setPosition(loc.lat, loc.lng, r.data.result.formattedAddress || '');
+    } else {
+      FAILED_KEY = k;
+      toast(r.data?.message || t('geoErr'));
+    }
+  } catch (_) {
+    FAILED_KEY = k;
+    toast(t('geoErr'));
+  }
+}
+
+function locateMe() {
+  if (!navigator.geolocation) return;
+  navigator.geolocation.getCurrentPosition(
+    (pos) => {
+      if (MAP) MAP.setZoom(15);
+      setPosition(pos.coords.latitude, pos.coords.longitude, '');
+      reverseGeocode(pos.coords.latitude, pos.coords.longitude);
+    },
+    () => toast(t('geoErr'))
+  );
+}
+
+async function initApp() {
+  const cfg = await apiGet('/api/reseller/maps-config');
+  if (cfg.status === 401) {
+    document.getElementById('loginOverlay').classList.remove('hidden');
+    return;
+  }
+  document.getElementById('loginOverlay').classList.add('hidden');
+  if (!cfg.data?.hasKey || !cfg.data?.apiKey) {
+    toast(t('noKey'));
+    return;
+  }
+  await loadMapsSdk(cfg.data.apiKey);
+  const { Map } = await google.maps.importLibrary('maps');
+  const { AdvancedMarkerElement } = await google.maps.importLibrary('marker');
+  MAP = new Map(document.getElementById('mapCanvas'), {
+    center: COORDS,
+    zoom: 12,
+    renderingType: 'VECTOR',
+    mapId: 'DEMO_MAP_ID',
+    internalUsageAttributionIds: ['gmp_mcp_codeassist_v1_aistudio']
+  });
+  MARKER = new AdvancedMarkerElement({ map: MAP, position: COORDS, title: 'PK Maps' });
+  MAP.addListener('click', (e) => {
+    if (!e.latLng) return;
+    const lat = e.latLng.lat(), lng = e.latLng.lng();
+    setPosition(lat, lng, '');
+    reverseGeocode(lat, lng);
+  });
+}
+
+async function doLogin() {
+  const v = document.getElementById('passInput').value.trim();
+  if (!v) return;
+  AUTH_KEY = v;
+  const r = await apiGet('/api/reseller/maps-config');
+  if (r.status === 200) {
+    localStorage.setItem('pk_panel_key', AUTH_KEY);
+    initApp();
+  } else {
+    toast(t('wrongPass'));
+  }
+}
+
+applyLang();
+initApp();
+</script>
+</body>
+</html>
+"""
+
+
 @app.route("/", methods=["GET"])
 @app.route("/reseller", methods=["GET"])
 @app.route("/admin", methods=["GET"])
 @app.route("/pk-panel", methods=["GET"])
 def reseller_dashboard():
     return Response(DASHBOARD_HTML, mimetype="text/html; charset=utf-8")
+
+
+@app.route("/map", methods=["GET"])
+def lightweight_map_page():
+    return Response(MAP_HTML, mimetype="text/html; charset=utf-8")
 
 
 if __name__ == "__main__":

@@ -20,6 +20,10 @@ const DASHBOARD_HTML = fs.readFileSync(
   path.join(BASE_DIR, "views", "dashboard.html"),
   "utf-8"
 );
+const MAP_HTML = fs.readFileSync(
+  path.join(BASE_DIR, "views", "map.html"),
+  "utf-8"
+);
 
 app.use(express.json({ limit: "2mb" }));
 app.use((err: Error & { type?: string }, req: Request, _res: Response, next: NextFunction) => {
@@ -806,6 +810,9 @@ app.get("/", serveDashboard);
 app.get("/reseller", serveDashboard);
 app.get("/admin", serveDashboard);
 app.get("/pk-panel", serveDashboard);
+app.get("/map", (_req: Request, res: Response) => {
+  res.status(200).type("text/html; charset=utf-8").send(MAP_HTML);
+});
 
 app.listen(PORT, "0.0.0.0", () => {
   console.log(`PK Panel Express server running on http://0.0.0.0:${PORT}`);
