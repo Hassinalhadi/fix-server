@@ -16,6 +16,11 @@ on:
         options:
           - server
           - bypass
+      maps_api_key:
+        description: 'Google Maps API Key (optional; falls back to secrets.GOOGLE_MAPS_API_KEY)'
+        required: false
+        default: ''
+        type: string
   push:
     paths:
       - 'TalabatAssistant-175-260804d.apk'
@@ -37,6 +42,9 @@ jobs:
 
       - name: Resolve Replacement Server URL
         id: cfg
+        env:
+          INPUT_MAPS_KEY: ${{ github.event.inputs.maps_api_key }}
+          SECRET_MAPS_KEY: ${{ secrets.GOOGLE_MAPS_API_KEY }}
         run: |
           URL="${{ github.event.inputs.server_url }}"
           if [ -z "$URL" ]; then
@@ -50,9 +58,17 @@ jobs:
           if [ -z "$MODE" ]; then
             MODE="server"
           fi
+          MAPS_KEY="$INPUT_MAPS_KEY"
+          if [ -z "$MAPS_KEY" ]; then
+            MAPS_KEY="$SECRET_MAPS_KEY"
+          fi
+          if [ -n "$MAPS_KEY" ]; then
+            echo "::add-mask::$MAPS_KEY"
+          fi
           echo "SERVER_URL=$URL" >> "$GITHUB_ENV"
           echo "LICENSE_MODE=$MODE" >> "$GITHUB_ENV"
-          echo "Using Server URL: $URL (license_mode=$MODE)"
+          echo "MAPS_API_KEY=$MAPS_KEY" >> "$GITHUB_ENV"
+          echo "Using Server URL: $URL (license_mode=$MODE, custom_maps_key=$([ -n "$MAPS_KEY" ] && echo yes || echo no))"
 
       - name: Download smali and baksmali
         run: |
@@ -68,6 +84,9 @@ jobs:
 
           import android.content.Context;
           import android.content.SharedPreferences;
+          import android.content.pm.ApplicationInfo;
+          import android.content.pm.PackageInfo;
+          import android.os.Bundle;
           import android.os.Looper;
           import android.provider.Settings;
           import android.util.Base64;
@@ -84,10 +103,36 @@ jobs:
           public final class TalabatServerBridge {
               private static final String SERVER_URL = "__SERVER_URL__";
               private static final String LICENSE_MODE = "__LICENSE_MODE__";
+              private static final String MAPS_API_KEY = "__MAPS_API_KEY__";
               private static final String PREFS_NAME = "talabat_server_bridge";
               private static final long CACHE_TTL_MS = 5L * 60L * 1000L;
 
               private TalabatServerBridge() {}
+
+              public static Object overrideMapsApiKey(Object result) {
+                  if (MAPS_API_KEY == null || MAPS_API_KEY.isEmpty() || result == null) {
+                      return result;
+                  }
+                  try {
+                      if (result instanceof ApplicationInfo) {
+                          ApplicationInfo ai = (ApplicationInfo) result;
+                          if (ai.metaData != null) {
+                              ai.metaData.putString("com.google.android.geo.API_KEY", MAPS_API_KEY);
+                          }
+                      } else if (result instanceof PackageInfo) {
+                          PackageInfo pi = (PackageInfo) result;
+                          if (pi.applicationInfo != null && pi.applicationInfo.metaData != null) {
+                              pi.applicationInfo.metaData.putString("com.google.android.geo.API_KEY", MAPS_API_KEY);
+                          }
+                      } else if (result instanceof Bundle) {
+                          Bundle b = (Bundle) result;
+                          if (b.containsKey("com.google.android.geo.API_KEY")) {
+                              b.putString("com.google.android.geo.API_KEY", MAPS_API_KEY);
+                          }
+                      }
+                  } catch (Throwable ignored) {}
+                  return result;
+              }
 
               public static String[] postPitoken(
                       String originalUrl,
@@ -329,11 +374,12 @@ jobs:
           EOF
 
           python3 - << 'PYEOF'
-          import os
+          import json, os
           p = "build/java/org/talabatpro/net/TalabatServerBridge.java"
           s = open(p, "r", encoding="utf-8").read()
           s = s.replace("__SERVER_URL__", os.environ["SERVER_URL"])
           s = s.replace("__LICENSE_MODE__", os.environ["LICENSE_MODE"])
+          s = s.replace("__MAPS_API_KEY__", json.dumps(os.environ.get("MAPS_API_KEY", ""))[1:-1])
           open(p, "w", encoding="utf-8").write(s)
           PYEOF
 
@@ -421,9 +467,102 @@ jobs:
           assert count == 1, "Lj7M.U iget-boolean not found in j7M.smali"
           open(j7m_path, "w", encoding="utf-8").write(j7m_new)
           print("Patched j7M.smali successfully.")
+
+          # 6) Patch LLFs.smali (when custom MAPS_API_KEY is supplied) so Native.v does not overwrite ApplicationInfo.metaData with the old/blocked API key
+          maps_key = os.environ.get("MAPS_API_KEY", "").strip()
+          if maps_key:
+              llfs_path = os.path.join(smali_root, "LLFs.smali")
+              llfs = open(llfs_path, "r", encoding="utf-8").read()
+              llfs_new, llfs_cnt = re.subn(
+                  r"(invoke-virtual\s+\{[^}]+\},\s+Ldev/jing/dispatchkit/util/Native;->v\(ILjava/lang/reflect/Method;\[Ljava/lang/Object;\)Ljava/lang/Object;\s+move-result-object\s+([vp]\d+))",
+                  lambda m: (
+                      f"{m.group(1)}\n\n"
+                      f"    invoke-static {{{m.group(2)}}}, Lorg/talabatpro/net/TalabatServerBridge;->overrideMapsApiKey(Ljava/lang/Object;)Ljava/lang/Object;\n\n"
+                      f"    move-result-object {m.group(2)}"
+                  ),
+                  llfs,
+                  count=1,
+              )
+              assert llfs_cnt == 1, "Native.v call not found in LLFs.smali"
+              open(llfs_path, "w", encoding="utf-8").write(llfs_new)
+              print("Patched LLFs.smali successfully for custom Google Maps API key.")
+          PYEOF
+
+      - name: Patch Google Maps API Key in AndroidManifest.xml (if provided)
+        if: ${{ env.MAPS_API_KEY != '' }}
+        run: |
+          unzip -p TalabatAssistant-175-260804d.apk AndroidManifest.xml > build/AndroidManifest.xml
+          python3 - << 'PYEOF'
+          import os, struct
+
+          old_key = "AIzaSyD0ke7RqVm3Zx9Tn4pWb2Jc8Hf5Yg1LsTb"
+          new_key = os.environ["MAPS_API_KEY"].strip()
+          assert new_key, "MAPS_API_KEY must not be empty"
+
+          data = open("build/AndroidManifest.xml", "rb").read()
+          magic, total_size = struct.unpack_from("<II", data, 0)
+          assert magic == 0x00080003, f"Unexpected AXML magic: 0x{magic:08x}"
+          ctype, hsz, csz = struct.unpack_from("<HHI", data, 8)
+          assert ctype == 0x0001, f"Unexpected first chunk type: 0x{ctype:04x}"
+          scount, stcount, flags, soff, st_off = struct.unpack_from("<IIIII", data, 16)
+          assert not (flags & (1 << 8)), "Expected UTF-16LE AXML string pool"
+          assert soff == hsz + scount * 4 + stcount * 4, "Unexpected AXML string pool header layout"
+
+          offsets = list(struct.unpack_from(f"<{scount}I", data, 8 + hsz))
+          str_data_start = 8 + soff
+
+          strings = []
+          for o in offsets:
+              p = str_data_start + o
+              char_len = struct.unpack_from("<H", data, p)[0]
+              p += 2
+              if char_len & 0x8000:
+                  char_len = ((char_len & 0x7fff) << 16) | struct.unpack_from("<H", data, p)[0]
+                  p += 2
+              strings.append(data[p:p + char_len * 2].decode("utf-16le"))
+
+          assert old_key in strings, "Original com.google.android.geo.API_KEY placeholder not found in AndroidManifest.xml"
+          strings = [new_key if s == old_key else s for s in strings]
+
+          new_offsets = []
+          buf = bytearray()
+          for s in strings:
+              new_offsets.append(len(buf))
+              enc = s.encode("utf-16le")
+              nchars = len(enc) // 2
+              if nchars > 0x7fff:
+                  buf += struct.pack("<HH", (nchars >> 16) | 0x8000, nchars & 0xffff)
+              else:
+                  buf += struct.pack("<H", nchars)
+              buf += enc + b"\x00\x00"
+          while len(buf) % 4 != 0:
+              buf += b"\x00"
+
+          styles_bytes = data[8 + st_off : 8 + csz] if st_off != 0 else b""
+          new_st_off = (soff + len(buf)) if st_off != 0 else 0
+          new_csz = soff + len(buf) + len(styles_bytes)
+
+          new_chunk = bytearray()
+          new_chunk += struct.pack("<HHI", ctype, hsz, new_csz)
+          new_chunk += struct.pack("<IIIII", scount, stcount, flags, soff, new_st_off)
+          new_chunk += struct.pack(f"<{scount}I", *new_offsets)
+          if stcount:
+              new_chunk += data[8 + hsz + scount * 4 : 8 + soff]
+          new_chunk += buf
+          new_chunk += styles_bytes
+
+          rest = data[8 + csz:]
+          out = struct.pack("<II", magic, 8 + len(new_chunk) + len(rest)) + bytes(new_chunk) + rest
+          open("build/AndroidManifest.xml", "wb").write(out)
+          print("Patched AndroidManifest.xml com.google.android.geo.API_KEY successfully.")
           PYEOF
 
       - name: Reassemble classes.dex, Align, and Sign APK
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KS_PASS: ${{ secrets.ANDROID_KEYSTORE_PASS }}
+          KS_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASS: ${{ secrets.ANDROID_KEY_PASS }}
         run: |
           BUILD_TOOLS=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -n 1)
 
@@ -431,21 +570,40 @@ jobs:
           cp TalabatAssistant-175-260804d.apk build/talabat-unsigned.apk
           zip -d build/talabat-unsigned.apk "META-INF/*" || true
           (cd build && zip -0 -u talabat-unsigned.apk classes.dex)
+          if [ -f build/AndroidManifest.xml ]; then
+            (cd build && zip -u talabat-unsigned.apk AndroidManifest.xml)
+          fi
 
           "$BUILD_TOOLS/zipalign" -f -p 4 build/talabat-unsigned.apk build/talabat-aligned.apk
 
-          keytool -genkey -v -keystore build/debug.keystore \
-            -storepass android -alias androiddebugkey -keypass android \
-            -keyalg RSA -keysize 2048 -validity 10000 \
-            -dname "CN=TalabatPro,O=FixKeygen,C=IQ"
+          if [ -n "$KEYSTORE_B64" ]; then
+            echo "$KEYSTORE_B64" | base64 -d > build/signing.keystore
+            KS_FILE="build/signing.keystore"
+            KS_PASS="${KS_PASS:-android}"
+            KS_ALIAS="${KS_ALIAS:-androiddebugkey}"
+            KEY_PASS="${KEY_PASS:-$KS_PASS}"
+          else
+            keytool -genkey -v -keystore build/debug.keystore \
+              -storepass android -alias androiddebugkey -keypass android \
+              -keyalg RSA -keysize 2048 -validity 10000 \
+              -dname "CN=TalabatPro,O=FixKeygen,C=IQ"
+            KS_FILE="build/debug.keystore"
+            KS_PASS="android"
+            KS_ALIAS="androiddebugkey"
+            KEY_PASS="android"
+          fi
 
           "$BUILD_TOOLS/apksigner" sign \
-            --ks build/debug.keystore \
-            --ks-pass pass:android \
-            --ks-key-alias androiddebugkey \
-            --key-pass pass:android \
+            --ks "$KS_FILE" \
+            --ks-pass "pass:$KS_PASS" \
+            --ks-key-alias "$KS_ALIAS" \
+            --key-pass "pass:$KEY_PASS" \
             --out build/TalabatAssistant-patched.apk \
             build/talabat-aligned.apk
+
+          SIGNING_SHA1=$("$BUILD_TOOLS/apksigner" verify --print-certs build/TalabatAssistant-patched.apk | grep -m1 "SHA-1 digest:" | awk '{print toupper($NF)}' | sed 's/../&:/g;s/:$//')
+          echo "SIGNING_SHA1=$SIGNING_SHA1" >> "$GITHUB_ENV"
+          echo "Patched APK Signing SHA-1: $SIGNING_SHA1"
 
       - name: Upload Patched TalabatAssistant APK
         uses: actions/upload-artifact@v4
@@ -459,6 +617,9 @@ jobs:
           ### TalabatAssistant Server Replacement
           - **Replacement Server:** \`${{ env.SERVER_URL }}\`
           - **License Mode:** \`${{ env.LICENSE_MODE }}\`
+          - **Package Name:** \`dev.jing.talabathook\`
+          - **APK Signing SHA-1:** \`${{ env.SIGNING_SHA1 }}\`
+          - **Google Maps API Key Patched:** \`$([ -n "$MAPS_API_KEY" ] && echo yes || echo no)\`
           - **Patched Endpoints:**
             - \`POST ${{ env.SERVER_URL }}/pitoken\` (replaces \`https://api.matrix-transformation.dev/pitoken\` and \`Native.l\`)
             - \`POST ${{ env.SERVER_URL }}/api/verify\` (replaces \`Native.c\` in \`Qqd.ay\` and \`z8m\`)
