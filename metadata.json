@@ -1,0 +1,5 @@
+{
+  "name": "PK Panel — License Control Center",
+  "description": "Smart License & Device Control Center migrated from Flask to Express",
+  "requestFramePermissions": []
+}
